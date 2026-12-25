@@ -11,6 +11,12 @@
 
 ## Проверено
 
+- **Итог:** run `51833131268` и `51833227411` (`workflow_dispatch`, `0f91614`) — `success`; `** BUILD SUCCEEDED **`, 0 ошибок, 0 предупреждений компилятора (только служебное appintents-примечание).
+- **IPA:** 6 217 911 байт. Проверено: zip цел; `Payload/AnixArt.app/AnixArt` — thin Mach-O arm64 (`0xfeedfacf`, cputype 16777228); Info.plist: `com.swiftsoft.anixart` 11.2 (26122510), `MinimumOSVersion` 16.0, `NSCameraUsageDescription`, `CFBundleIcons` с альтернативами `AppIconClassic`/`AppIconDream`/`AppIconRime`, схемы `anixart` и `vk54701760`.
+- **Файлы:** `AnixArt-iOS/ipa/AnixArt-11.2-unsigned.ipa` и `AnixArt-11.2-unsigned.ipa` в корне рабочей папки; релиз `build` репозитория `uikoll/anixart-ios`.
+- **CI-замечание:** раннеры `macos-15` периодически простаивают; задача, не взятая за 15 минут, отменяется GitHub автоматически. Перед финальной сборкой очередь была перезапущена через `workflow_dispatch`.
+
+
 ### Живой API (curl/powershell, 25.12.2026)
 - `POST auth/qr/create` (form `device`) → `{code:0, key, secret, pin(4), expires_in:600, poll_interval:3}`.
 - `GET config/urls?version_code=26122510&is_beta=false` → `vk_auth_available=true`, `yandex_auth_available=true`, `google_auth_available=true`, `telegram_auth_available=true` (реализован только VK ID; Yandex/Google/Telegram скрыты — нет ключей/redirect URI).
