@@ -1,6 +1,6 @@
 # QA report — 25.12.2026, ветка `main`, Xcode 16.4 (macos-15), сборка unsigned arm64
 
-Коммиты итерации: `1058b17`, `b3af2e0` (WIP GPT) → `1262357`, `d02cb4d`, `e1bb644`, `4bbae7d`, `c0ee023` (+ этот документ).
+Коммиты итерации: `1058b17`, `b3af2e0` (WIP GPT) → `1262357`, `d02cb4d`, `e1bb644`, `4bbae7d`, `c0ee023`, `0f91614`, `bf3b761` → `2f60334` (пост-аудит) (+ этот документ).
 
 ## Сборка
 
@@ -66,6 +66,29 @@
 | 32 | low | FeedViews.swift | лайк статьи не обновлял карточки ленты | пост `.feedContentChanged` после голоса |
 | 33 | low | AuthView.swift (проверено) | ветка `code == 2` у соц-входа ошибочно считалась мёртвой | ветка стоит до `check(j)` — оставлено как есть |
 | 34 | low | EpisodeStreams.swift | `ok.ru` и `my.mail.ru` не парсятся | осознанно оставлено: fallback в WKWebView (см. риски) |
+
+
+## Пост-аудит (после ре-проверки диффа `e1bb644..c0ee023` саб-агентом)
+
+Второй проход аудита нашёл 6 конкретных дефектов в свежих правках — все исправлены в `2f60334`:
+
+| # | Severity | Файл | Проблема | Исправление |
+|---|---|---|---|---|
+| 35 | high | DownloadStore.swift | после повреждённого `index.json` флаг `loadFailed` сбрасывался только в `remove()`, который при пустом списке недоступен → новые загрузки не сохранялись в индекс и исчезали после перезапуска | в `restore()` при `loadFailed` список стартует заново (`loadFailed = false`), старый файл уже в `index.corrupt.json` |
+| 36 | medium | BadgesView.swift | `total_page_count` — число страниц, а не индекс последней: у секции из 3 значков (`total_page_count: 1`) появлялась лишняя кнопка «Показать ещё» и запрашивалась пустая страница | `more = items.count >= 25` (размер страницы 25) |
+| 37 | medium | FeedViews.swift | `ChannelArticlesFeed` потерял футер пагинации (ошибка `loadMore` не показывалась, спиннера не было) | добавлен `PageFooter(feed: feed)` |
+| 38 | medium | ArticleDraft.swift | блок с `"id": ""` не получал синтезированный id (проверялось `raw["id"].stringValue == nil`) | условие `if block.id.isEmpty` |
+| 39 | medium | AuthView.swift | `auth/restore/resend` код 3 — это `INVALID_HASH`, а не истёкший код: пользователь застревал на экране OTP с тем же невалидным `hash` | сброс restore-состояния и возврат к форме данных с сообщением «Проверка устарела» |
+| 40 | medium | ArticleEditor.swift | при возврате текста к исходному или сбросе черновика сохранённый черновик оставался в `UserDefaults` (и наоборот — сброшенный черновик мог сохраниться) | `onChange` удаляет черновик при `value == baseline`; кнопка сброса ставит `baseline = draft` и удаляет запись |
+| 41 | low | AccountActivity.swift | ветка `REJECT/DECLIN` могла предложить «Обжаловать» уже отклонённое обжалование | обжалование доступно только при пустом статусе или `NOT_SUBMITTED` |
+| 42 | low | DownloadStore.swift | неизвестное строковое значение `status` валило весь `init(from:)` → индекс уходил в `corrupt` | статус декодируется как `String` и маппится в `Status(rawValue:) ?? .failed` |
+
+- **Финальная сборка кода `2f60334`:** run `51837718794` (push) и `51837733009` (dispatch) — `success`; `** BUILD SUCCEEDED **`, 0 ошибок, 0 предупреждений компилятора.
+- **IPA `2f60334`:** 6 217 033 байт (sha256 `cb25b0ea0df4549a…`); проверено: zip цел, thin Mach-O arm64 (cputype 16777228), `com.swiftsoft.anixart` 11.2 (26122510), `NSCameraUsageDescription`, альтернативы `AppIconClassic/Dream/Rime`, схемы `anixart` и `vk54701760`.
+- Документ обновлён отдельным docs-коммитом; CI пересобирает тот же код `2f60334`.
+
+### Верифицировано ре-аудитом без замечаний
+EpisodeStreams (включая живой HTML AniLibria: `"s1"` → `"file":"[480p]…,[720p]…"`), AnixartAPI (`articleEvent`, `episodeDownloadTarget`; живой ответ `episode/target/…?download=true` → `{"code":2}`), DownloadStore (Codable, `restore` sleep, guard'ы, `assetOptions`), PlayerView (fallback, делегаты WebKit, аудиосессия, Referer), ArticleDraft (raw payload, embed `/embed/{service}`, экранированные длины), ArticleEditor (baseline, 401-retry), FeedViews, FeedDetail (block reason 5–250, коды), AuthView, QRAuth, BadgesView, ReleaseMedia/ExtrasModels, AccountActivity, BookmarkFilesView.
 
 ## Осталось / риски
 
