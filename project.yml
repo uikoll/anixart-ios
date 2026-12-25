@@ -1,0 +1,70 @@
+name: AnixArt
+options:
+  bundleIdPrefix: com.swiftsoft
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CODE_SIGN_STYLE: Manual
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGNING_ALLOWED: "NO"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+targets:
+  AnixArt:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: AnixArt
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Anixart
+        CFBundleName: AnixArt
+        CFBundleShortVersionString: "11.2"
+        CFBundleVersion: "26122510"
+        CFBundleDevelopmentRegion: ru
+        LSRequiresIPhoneOS: true
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsArbitraryLoadsInWebContent: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.swiftsoft.anixart
+            CFBundleURLSchemes:
+              - anixart
+        NSPhotoLibraryUsageDescription: "Доступ к галерее нужен, чтобы менять аватар и обложки коллекций."
+        NSPhotoLibraryAddUsageDescription: "Доступ нужен для сохранения изображений."
+        LSApplicationQueriesSchemes:
+          - youtube
+          - vk
+          - tg
+          - anixart
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.swiftsoft.anixart
+        PRODUCT_NAME: AnixArt
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: "NO"
+        CURRENT_PROJECT_VERSION: "26122510"
+        MARKETING_VERSION: "11.2"
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
+        SWIFT_COMPILATION_MODE: wholemodule

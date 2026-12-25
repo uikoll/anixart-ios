@@ -1,0 +1,60 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Materialize binary assets
+        run: |
+          cat assets_b64/AppIcon-1024.png.b64.1 assets_b64/AppIcon-1024.png.b64.2 assets_b64/AppIcon-1024.png.b64.3 | base64 -D > AnixArt/Resources/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          ls -la AnixArt/Resources/Assets.xcassets/AppIcon.appiconset/
+
+      - name: Generate and build
+        id: build
+        run: |
+          set -o pipefail
+          {
+            xcodegen generate
+            xcodebuild -project AnixArt.xcodeproj -scheme AnixArt -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          } 2>&1 | tee build.log
+
+      - name: Package IPA
+        if: always()
+        run: |
+          APP=build/Build/Products/Release-iphoneos/AnixArt.app
+          if [ -d "$APP" ]; then
+            rm -rf Payload && mkdir -p Payload
+            cp -R "$APP" Payload/AnixArt.app
+            codesign --force --sign - --timestamp=none Payload/AnixArt.app || true
+            rm -f AnixArt-11.2-unsigned.ipa
+            zip -qry AnixArt-11.2-unsigned.ipa Payload
+            echo "IPA built: $(du -h AnixArt-11.2-unsigned.ipa | cut -f1)"
+          else
+            echo "App bundle missing, see build.log"
+          fi
+          ls -la
+
+      - name: Publish build assets
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view build >/dev/null 2>&1 || gh release create build --title "AnixArt iOS — build" --notes "Automated unsigned build (ad-hoc signed) of the AnixArt iOS port."
+          for f in AnixArt-11.2-unsigned.ipa build.log; do
+            if [ -f "$f" ]; then gh release upload build "$f" --clobber; fi
+          done
