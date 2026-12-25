@@ -164,9 +164,40 @@ struct ProfileView: View {
 
                 actions(prof)
                 friendsRow(prof)
+                quickLinks(prof)
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    private func quickLinks(_ prof: ProfileFull) -> some View {
+        HStack(spacing: 8) {
+            NavigationLink(value: Route.badges(prof.id)) {
+                quickLinkLabel(icon: "rosette", title: "Значки")
+            }
+            .buttonStyle(.plain)
+            NavigationLink(value: Route.profileVideos(prof.id)) {
+                quickLinkLabel(icon: "video", title: "Видео")
+            }
+            .buttonStyle(.plain)
+            if isMy {
+                NavigationLink(value: Route.accountOptions) {
+                    quickLinkLabel(icon: "lock.shield", title: "Приватность")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func quickLinkLabel(icon: String, title: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.system(size: 16, weight: .medium)).foregroundColor(p.accent)
+            Text(title).font(.system(size: 11, weight: .medium)).foregroundColor(p.textSecondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 54)
+        .background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .contentShape(Rectangle())
     }
 
     private func notice(_ text: String, icon: String) -> some View {
@@ -795,6 +826,11 @@ struct ProfileCollectionsView: View {
         .navigationTitle(isOwn ? "Мои коллекции" : "Коллекции")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.scopedSearch("profile-collections", targetId, "Поиск коллекций")) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).foregroundColor(p.accent)
+                }
+            }
             if isOwn {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showCreate = true } label: {
@@ -899,6 +935,14 @@ struct FriendsView: View {
                     } else {
                         tabButton("Друзья", 0)
                     }
+                    NavigationLink(value: Route.scopedSearch("profile-friends", targetId, "Поиск среди друзей")) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(p.accent)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(p.secondaryBg))
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
             }

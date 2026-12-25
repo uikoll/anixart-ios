@@ -58,9 +58,15 @@ struct CommentCard: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if isMine {
+                if session.isAuthorized {
                     Menu {
-                        Button("Удалить", role: .destructive) { showDeleteConfirm = true }
+                        if isMine {
+                            Button("Удалить", role: .destructive) { showDeleteConfirm = true }
+                        } else {
+                            NavigationLink(value: Route.report("comment_\(kind.rawValue)", comment.id)) {
+                                Label("Пожаловаться", systemImage: "flag")
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundColor(p.textTertiary).frame(width: 30, height: 30)
                     }
@@ -121,7 +127,7 @@ struct CommentCard: View {
                     .disabled(busyVote)
 
                     if comment.replyCount > 0 {
-                        NavigationLink(value: Route.replies(kind, comment.id)) {
+                        NavigationLink(value: Route.replies(kind, comment.id, targetId)) {
                             HStack(spacing: 4) {
                                 Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11))
                                 Text("Ответы \(comment.replyCount)").font(.system(size: 12, weight: .medium))
@@ -129,6 +135,17 @@ struct CommentCard: View {
                             .foregroundColor(p.accent)
                             .padding(.horizontal, 10).frame(height: 30)
                             .background(Capsule().fill(p.accentSoft))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if comment.voteCount != 0 {
+                        NavigationLink(value: Route.commentVotes(kind, comment.id)) {
+                            Text("Оценили")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(p.textSecondary)
+                                .padding(.horizontal, 10).frame(height: 30)
+                                .background(Capsule().fill(p.secondaryBg))
                         }
                         .buttonStyle(.plain)
                     }
@@ -345,14 +362,16 @@ struct CommentsView: View {
 struct RepliesView: View {
     let kind: CommentKind
     let commentId: Int
+    let targetId: Int
     @EnvironmentObject private var session: Session
     @Environment(\.palette) private var p
     @StateObject private var feed: PagedFeed<Comment>
     @State private var composerShown = false
 
-    init(kind: CommentKind, commentId: Int) {
+    init(kind: CommentKind, commentId: Int, targetId: Int) {
         self.kind = kind
         self.commentId = commentId
+        self.targetId = targetId
         _feed = StateObject(wrappedValue: PagedFeed<Comment>(source: { page in
             try await APIClient.shared.commentReplies(kind: kind, commentId: commentId, page: page, sort: 0)
         }))
@@ -360,7 +379,7 @@ struct RepliesView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            PagedCommentsList(feed: feed, kind: kind, targetId: 0, emptyText: "Ответов пока нет")
+            PagedCommentsList(feed: feed, kind: kind, targetId: targetId, emptyText: "Ответов пока нет")
             HStack {
                 if session.isAuthorized {
                     Button {
@@ -394,7 +413,7 @@ struct RepliesView: View {
         .navigationTitle("Ответы")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $composerShown) {
-            CommentComposerSheet(kind: kind, targetId: 0, parentId: commentId, replyToProfileId: nil, replyToLogin: "") {
+            CommentComposerSheet(kind: kind, targetId: targetId, parentId: commentId, replyToProfileId: nil, replyToLogin: "") {
                 Task { await feed.reload() }
             }
         }

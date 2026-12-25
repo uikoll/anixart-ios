@@ -284,16 +284,14 @@ final class DownloadStore: NSObject, ObservableObject {
         let key = sessionKey(wifi: wifiOnly, hls: stream.hls)
         let task: URLSessionTask
         if let hls = sessions[key] as? AVAssetDownloadURLSession {
-            let asset = AVURLAsset(url: stream.url, options: [
-                AVURLAssetAllowsCellularAccessKey: !wifiOnly,
-                AVURLAssetHTTPUserAgentKey: EpisodeStreams.userAgent
-            ])
+            let asset = AVURLAsset(url: stream.url, options: stream.assetOptions(wifiOnly: wifiOnly))
             let config = AVAssetDownloadConfiguration(asset: asset, title: "\(items[i].title) · \(items[i].episode)")
             task = hls.makeAssetDownloadTask(downloadConfiguration: config)
         } else if let session = sessions[key] {
             var request = URLRequest(url: stream.url)
             request.allowsCellularAccess = !wifiOnly
-            request.setValue(EpisodeStreams.userAgent, forHTTPHeaderField: "User-Agent")
+            for (field, value) in stream.httpHeaders { request.setValue(value, forHTTPHeaderField: field) }
+            request.setValue(EpisodeStreams.playerUA, forHTTPHeaderField: "User-Agent")
             task = session.downloadTask(with: request)
         } else {
             fail(i, "Сеанс загрузки недоступен.")
@@ -408,7 +406,6 @@ extension DownloadStore: AVAssetDownloadDelegate, URLSessionDownloadDelegate {
         }
     }
 
-    @available(iOS 18.0, *)
     nonisolated func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask, willDownloadTo location: URL) {
         MainActor.assumeIsolated { remember(location, task: assetDownloadTask) }
     }
