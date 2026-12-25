@@ -25,6 +25,8 @@ struct BadgesView: View {
     @State private var sectionHasMore = false
     @State private var sectionLoading = false
     @State private var sectionError: String?
+    @State private var sectionToken = UUID()
+    @State private var sectionShownFor: Int?
     @State private var detail: Badge?
 
     private var isOwn: Bool { session.isAuthorized && session.profileId == profileId }
@@ -94,13 +96,22 @@ struct BadgesView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 sectionChip(title: "Недавние", active: selectedSection == nil) {
+                    sectionToken = UUID()
                     selectedSection = nil
                     sectionBadges = []
                     sectionError = nil
+                    sectionLoading = false
+                    sectionHasMore = false
+                    sectionShownFor = nil
                 }
                 ForEach(sections) { s in
                     sectionChip(title: "\(s.title) · \(s.count)", active: selectedSection == s.id) {
                         selectedSection = s.id
+                        sectionBadges = []
+                        sectionError = nil
+                        sectionPage = 0
+                        sectionHasMore = false
+                        sectionShownFor = nil
                         Task { await loadSection(reset: true) }
                     }
                 }
@@ -172,8 +183,12 @@ struct BadgesView: View {
             let sh = j.arr("showcased").map { Badge($0) }
             let secs: [Section] = j.arr("sections").compactMap { item in
                 let id = item.int("id")
-                guard id != 0 else { return nil }
-                return Section(id: id, title: item.str("title"), count: item.int("count"))
+                let count = item.int("count")
+                // id 0 is the uncategorized bucket ("Прочие"); it is only reachable through badge/list/0/{page}.
+                guard id != 0 || count > 0 else { return nil }
+                let rawTitle = item.str("title")
+                let title = rawTitle.isEmpty ? (id == 0 ? "Прочие" : "Раздел") : rawTitle
+                return Section(id: id, title: title, count: count)
             }
             await MainActor.run {
                 recent = r
@@ -181,7 +196,12 @@ struct BadgesView: View {
                 sections = secs
                 loading = false
                 if let sel = selectedSection, !secs.contains(where: { $0.id == sel }) {
+                    sectionToken = UUID()
                     selectedSection = nil
+                    sectionBadges = []
+                    sectionLoading = false
+                    sectionHasMore = false
+                    sectionShownFor = nil
                 }
             }
         } catch {
@@ -193,30 +213,40 @@ struct BadgesView: View {
     }
 
     private func loadSection(reset: Bool) async {
-        guard let selectedSection, !sectionLoading else { return }
-        await MainActor.run {
+        guard let requested = selectedSection else { return }
+        // A reset always supersedes an in-flight request; a "load more" waits for the current page.
+        if !reset, sectionLoading || sectionShownFor != requested { return }
+        let token: UUID
+        if reset {
+            token = UUID()
+            sectionToken = token
             sectionLoading = true
             sectionError = nil
-            if reset {
-                sectionBadges = []
-                sectionPage = 0
-            }
+            sectionBadges = []
+            sectionPage = 0
+        } else {
+            token = sectionToken
+            sectionLoading = true
         }
         let nextPage = reset ? 0 : sectionPage + 1
         do {
-            let j = try await APIClient.shared.profileBadgeSection(profileId: profileId, categoryId: selectedSection, page: nextPage)
+            let j = try await APIClient.shared.profileBadgeSection(profileId: profileId, categoryId: requested, page: nextPage)
             let items = j.arr("content").map { Badge($0) }
             let last = j.int("total_page_count")
             let cur = j.int("current_page")
             let more = items.count >= 25 || (last > 0 && cur < last)
             await MainActor.run {
+                // Drop stale responses if the user switched to another section while this one loaded.
+                guard token == sectionToken, selectedSection == requested else { return }
                 if reset { sectionBadges = items } else { sectionBadges.append(contentsOf: items) }
                 sectionPage = nextPage
+                sectionShownFor = requested
                 sectionHasMore = more && !items.isEmpty
                 sectionLoading = false
             }
         } catch {
             await MainActor.run {
+                guard token == sectionToken, selectedSection == requested else { return }
                 sectionLoading = false
                 sectionError = errorMessage(error)
             }

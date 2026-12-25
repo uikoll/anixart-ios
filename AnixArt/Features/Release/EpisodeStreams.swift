@@ -109,7 +109,7 @@ enum EpisodeStreams {
                     if !hls.isEmpty { return hls }
                 }
                 // Fallback: the page embeds per-episode "s<N>": { ... "file": "[720p]url,[480p]url" }.
-                guard let pageData = try? await fetch(url, pageReferer, "GET", [:]) else { return [] }
+                guard let pageData = try? await fetch(url, referer: pageReferer) else { return [] }
                 let pageHTML = String(decoding: pageData, as: UTF8.self)
                     .replacingOccurrences(of: #"\/"#, with: "/")
                     .replacingOccurrences(of: #"\u0026"#, with: "&")

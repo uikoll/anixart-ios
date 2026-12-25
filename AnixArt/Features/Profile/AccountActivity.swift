@@ -165,13 +165,14 @@ struct HealthView: View {
                 let lastBan = s.int("last_ban_timestamp")
                 let mute = s.int("blog_mute_expires")
                 let suspension = s.int("blog_suspension_expires")
+                let now = Int(Date().timeIntervalSince1970)
                 if lastBan > 0 {
                     statusRow("Последнее нарушение", formatDate(lastBan, "d MMMM yyyy"))
                 }
-                if mute > Date().timeIntervalSince1970 {
+                if mute > now {
                     statusRow("Мут блога до", formatDate(mute, "d MMMM yyyy, HH:mm"))
                 }
-                if suspension > Date().timeIntervalSince1970 {
+                if suspension > now {
                     statusRow("Приостановка блога до", formatDate(suspension, "d MMMM yyyy, HH:mm"))
                 }
             }
@@ -184,7 +185,7 @@ struct HealthView: View {
     private var hasIssues: Bool {
         guard let s = status else { return false }
         let now = Int(Date().timeIntervalSince1970)
-        return s.int("ban_count") > 0 || s.int("blog_mute_expires") > now || s.int("blog_suspension_expires") > now || !account.isEmpty || !content.isEmpty
+        return s.int("last_ban_expires") > now || s.int("blog_mute_expires") > now || s.int("blog_suspension_expires") > now
     }
 
     private func statusRow(_ title: String, _ value: String) -> some View {
@@ -263,9 +264,16 @@ struct HealthView: View {
 
     private func canAppeal(_ item: Enforcement) -> Bool {
         if item.isRevoked { return false }
+        if item.appealType == "NOT_AVAILABLE" { return false }
         if item.appealSubmit > 0 || !item.appealProcessMessage.isEmpty { return false }
-        if item.appealExpires > 0 && item.appealExpires < Int(Date().timeIntervalSince1970) { return false }
-        return true
+        let st = item.appealStatus.uppercased()
+        if st.isEmpty || st == "NOT_SUBMITTED" {
+            return !(item.appealExpires > 0 && item.appealExpires < Int(Date().timeIntervalSince1970))
+        }
+        if st.contains("REJECT") || st.contains("DECLIN") {
+            return !(item.appealExpires > 0 && item.appealExpires < Int(Date().timeIntervalSince1970))
+        }
+        return false
     }
 
     private func load() async {

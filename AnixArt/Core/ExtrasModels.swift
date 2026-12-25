@@ -117,15 +117,16 @@ struct VideoItem: Identifiable, Hashable {
 }
 
 struct VideoBanner: Identifiable, Hashable {
-    let id: Int
+    // The API sends no id for banners; derive a stable one from the payload.
     let name: String
     let image: String
     let value: String
     let actionId: Int
     let isNew: Bool
 
+    var id: String { "\(actionId)|\(value)|\(name)|\(image)" }
+
     init(_ j: JSON) {
-        id = j.int("id")
         name = j.str("name")
         image = extraURL(j.optStr("image"), folder: "banners")
         value = j.str("value")
@@ -168,6 +169,7 @@ struct Enforcement: Identifiable, Hashable {
     let isRevoked: Bool
     let revocation: Int
     let appealStatus: String
+    let appealType: String
     let appealProcessMessage: String
     let appealExpires: Int
     let appealSubmit: Int
@@ -181,6 +183,8 @@ struct Enforcement: Identifiable, Hashable {
         revocation = j.int("revocation_timestamp")
         let st = j["appeal_status"]
         appealStatus = st.stringValue ?? (st.objectValue?["name"]?.stringValue ?? "")
+        let tp = j["appeal_type"]
+        appealType = (tp.stringValue ?? (tp.objectValue?["name"]?.stringValue ?? "")).uppercased()
         appealProcessMessage = j.str("appeal_process_message")
         appealExpires = j.int("appeal_expires_timestamp")
         appealSubmit = j.int("appeal_submit_timestamp")

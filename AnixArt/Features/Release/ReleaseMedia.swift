@@ -97,7 +97,7 @@ struct ReleaseMedia: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
         if b.actionId == 0, let catId = Int(b.value) {
-            NavigationLink(value: Route.videos(release.id, catId)) { card }
+            NavigationLink(value: Route.videos(release.id, catId == 0 ? nil : catId)) { card }
                 .buttonStyle(.plain)
         } else if let url = b.targetURL {
             Button { webBox = WebBox(url: url) } label: { card }
@@ -114,7 +114,7 @@ struct ReleaseMedia: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(p.textPrimary)
                 Spacer()
-                NavigationLink(value: Route.videos(release.id, category.id)) {
+                NavigationLink(value: Route.videos(release.id, category.id == 0 ? nil : category.id)) {
                     HStack(spacing: 2) {
                         Text("Все").font(.system(size: 13, weight: .medium))
                         Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
@@ -286,7 +286,7 @@ struct VideoLibrary: View {
         self.releaseId = releaseId
         self.categoryId = categoryId
         self.profileId = profileId
-        self._category = State(initialValue: categoryId)
+        self._category = State(initialValue: (categoryId ?? 0) == 0 ? nil : categoryId)
     }
 
     var body: some View {
