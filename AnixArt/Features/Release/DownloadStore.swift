@@ -33,6 +33,47 @@ struct DownloadedEpisode: Codable, Identifiable {
     var message: String?
     var playhead: Double = 0
 
+    enum CodingKeys: String, CodingKey {
+        case id, releaseId, sourceId, typeId, position, title, episode, poster, quality, hls
+        case status, transfer, relativePath, progress, bytes, message, playhead
+    }
+
+    init(id: UUID, releaseId: Int, sourceId: Int, typeId: Int, position: Int, title: String, episode: String,
+         poster: String, quality: String, hls: Bool) {
+        self.id = id
+        self.releaseId = releaseId
+        self.sourceId = sourceId
+        self.typeId = typeId
+        self.position = position
+        self.title = title
+        self.episode = episode
+        self.poster = poster
+        self.quality = quality
+        self.hls = hls
+    }
+
+    /// Tolerant decoding: fields added in later versions keep their defaults instead of wiping the whole list.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        releaseId = try c.decode(Int.self, forKey: .releaseId)
+        sourceId = try c.decode(Int.self, forKey: .sourceId)
+        typeId = try c.decodeIfPresent(Int.self, forKey: .typeId) ?? 0
+        position = try c.decode(Int.self, forKey: .position)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        episode = try c.decodeIfPresent(String.self, forKey: .episode) ?? ""
+        poster = try c.decodeIfPresent(String.self, forKey: .poster) ?? ""
+        quality = try c.decodeIfPresent(String.self, forKey: .quality) ?? ""
+        hls = try c.decodeIfPresent(Bool.self, forKey: .hls) ?? false
+        status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .queued
+        transfer = try c.decodeIfPresent(String.self, forKey: .transfer)
+        relativePath = try c.decodeIfPresent(String.self, forKey: .relativePath)
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        bytes = try c.decodeIfPresent(Int64.self, forKey: .bytes) ?? 0
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+        playhead = try c.decodeIfPresent(Double.self, forKey: .playhead) ?? 0
+    }
+
     // iOS may change the sandbox's absolute path on updates.
     var localURL: URL? {
         guard let relativePath, !relativePath.isEmpty else { return nil }
@@ -77,6 +118,7 @@ final class DownloadStore: NSObject, ObservableObject {
     private var sources: [UUID: EpisodeStream] = [:]
     private var preparing: Task<Void, Never>?
     private var restored = false
+    private var loadFailed = false
     private let monitor = NWPathMonitor()
 
     private override init() {
@@ -90,7 +132,13 @@ final class DownloadStore: NSObject, ObservableObject {
             if FileManager.default.fileExists(atPath: indexURL.path) {
                 items = try JSONDecoder().decode([DownloadedEpisode].self, from: Data(contentsOf: indexURL))
             }
-        } catch { diskError = "Не удалось открыть список загрузок." }
+        } catch {
+            loadFailed = true
+            let backup = folder.appendingPathComponent("index.corrupt.json")
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.moveItem(at: indexURL, to: backup)
+            diskError = "Не удалось прочитать список загрузок. Файл сохранён как index.corrupt.json."
+        }
 
         for wifi in [true, false] {
             for hls in [true, false] {
@@ -133,11 +181,24 @@ final class DownloadStore: NSObject, ObservableObject {
         for session in sessions.values {
             for task in await session.allTasks {
                 guard let run = task.taskDescription, let i = items.firstIndex(where: { $0.transfer == run }),
-                      items[i].status != .ready else { task.cancel(); continue }
+                      items[i].status != .ready else {
+                    // If index.json could not be read, leave live tasks alone instead of cancelling them.
+                    if !loadFailed { task.cancel() }
+                    continue
+                }
                 transfers[run] = task
                 if items[i].status == .paused, task.state == .running { task.suspend() }
                 if items[i].status == .running, task.state == .suspended { task.resume() }
             }
+        }
+        // Delegates for tasks that finished while the app was not running are delivered on the main
+        // queue right after the sessions are created. Give them a beat before reconciling, otherwise
+        // a finished task that is missing from allTasks looks orphaned and gets cancelled and re-queued.
+        if !loadFailed { try? await Task.sleep(nanoseconds: 700_000_000) }
+        guard !loadFailed else {
+            restored = true
+            schedule()
+            return
         }
         for i in items.indices {
             if items[i].status == .ready {
@@ -165,6 +226,7 @@ final class DownloadStore: NSObject, ObservableObject {
     }
 
     private func persist() {
+        guard !loadFailed else { return }
         do {
             try JSONEncoder().encode(items).write(to: indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             diskError = nil
@@ -219,6 +281,7 @@ final class DownloadStore: NSObject, ObservableObject {
             sources[items[i].id] = nil
         }
         items.removeAll { ids.contains($0.id) }
+        if loadFailed && items.isEmpty { loadFailed = false }
         persist()
         schedule()
     }
@@ -255,19 +318,29 @@ final class DownloadStore: NSObject, ObservableObject {
         }
         preparing = Task {
             var stream = sources[item.id]
+            var failureText: String?
             if stream == nil {
                 do {
-                    let ep = try await APIClient.shared.episodeTarget(releaseId: item.releaseId, sourceId: item.sourceId, position: item.position)
+                    // `download=true` makes the server enforce release/source download restrictions (codes 2 and 3).
+                    let ep = try await APIClient.shared.episodeDownloadTarget(releaseId: item.releaseId, sourceId: item.sourceId, position: item.position)
                     if EpisodeStreams.allowsDownload(ep), let url = EpisodeStreams.webURL(ep.url) {
                         let options = await EpisodeStreams.resolve(url, wifiOnly: wifiOnly)
                         stream = options.first(where: { $0.label == item.quality && $0.hls == item.hls })
+                            ?? options.first(where: { $0.hls == item.hls })
+                            ?? options.first
                     }
-                } catch { stream = nil }
+                } catch {
+                    if let api = error as? APIError, case .server(let code, _) = api {
+                        if code == 2 { failureText = "Скачивание этого релиза ограничено." }
+                        else if code == 3 { failureText = "Источник запрещает скачивание." }
+                    }
+                    stream = nil
+                }
             }
             guard !Task.isCancelled, let index = items.firstIndex(where: { $0.id == item.id }), items[index].status == .running else { return }
             preparing = nil
             guard let stream else {
-                fail(index, "Прямая ссылка недоступна. Откройте серию в плеере ещё раз.")
+                fail(index, failureText ?? "Прямая ссылка недоступна. Откройте серию в плеере ещё раз.")
                 schedule()
                 return
             }

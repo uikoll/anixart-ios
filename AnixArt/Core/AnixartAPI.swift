@@ -309,6 +309,12 @@ extension APIClient {
         return Episode(j["episode"])
     }
 
+    /// Download-flow variant: the server enforces download restrictions (codes 2 DOWNLOAD_RESTRICTED, 3 DOWNLOAD_SOURCE_RESTRICTED).
+    func episodeDownloadTarget(releaseId: Int, sourceId: Int, position: Int) async throws -> Episode {
+        let j = try await getOK("episode/target/\(releaseId)/\(sourceId)/\(position)", query: ["download": "true"])
+        return Episode(j["episode"])
+    }
+
     func episodeWatch(releaseId: Int, sourceId: Int, position: Int) async throws -> JSON {
         try await postOK("episode/watch/\(releaseId)/\(sourceId)/\(position)")
     }

@@ -55,7 +55,7 @@ enum EpisodeStreams {
     static func allowsDownload(_ episode: Episode) -> Bool {
         guard episode.source?.isDownloadDisabled != true, let host = webURL(episode.url)?.host?.lowercased() else { return false }
         // Mail.ru, AniLibria, RuTube and OK.ru forbid downloading in the original app.
-        let blocked = ["mail.ru", "anilibria.tv", "anilibria.top", "anilib.one", "libria.fun", "rutube.ru", "ok.ru"]
+        let blocked = ["mail.ru", "anilibria.tv", "anilibria.top", "anilibria.one", "anilib.one", "libria.fun", "rutube.ru", "ok.ru"]
         return !blocked.contains { host == $0 || host.hasSuffix("." + $0) }
     }
 
@@ -98,15 +98,30 @@ enum EpisodeStreams {
                 return try await kodik(url, heights: heights, fetch: fetch, stream: stream, pageReferer: pageReferer)
 
             case "anilibria.tv", "new.anilib.one", "anixart.libria.fun", "anilibria.top", "anilibria.one":
-                guard let id = query("id").flatMap({ Int($0) }), let number = query("ep").flatMap({ Int($0) }),
-                      let api = URL(string: "https://anilibria.top/api/v1/anime/releases/\(id)") else { return fallbackHtml(url, fetch: fetch, stream: stream, referer: pageReferer) }
-                let data = try await fetch(api)
-                let json = try JSON.parse(data)
-                guard let ep = json.arr("episodes").first(where: { $0.int("ordinal") == number }) else { return [] }
-                return [1080, 720, 480].compactMap { h in
-                    let src = ep.str("hls_\(h)")
-                    return src.isEmpty ? nil : stream(src, height: h, referer: pageReferer)
+                if let id = query("id").flatMap({ Int($0) }), let number = query("ep").flatMap({ Int($0) }),
+                   let api = URL(string: "https://anilibria.top/api/v1/anime/releases/\(id)"),
+                   let data = try? await fetch(api), let json = try? JSON.parse(data),
+                   let ep = json.arr("episodes").first(where: { $0.int("ordinal") == number }) {
+                    let hls: [EpisodeStream] = [1080, 720, 480].compactMap { h in
+                        let src = ep.str("hls_\(h)")
+                        return src.isEmpty ? nil : stream(src, height: h, referer: pageReferer)
+                    }
+                    if !hls.isEmpty { return hls }
                 }
+                // Fallback: the page embeds per-episode "s<N>": { ... "file": "[720p]url,[480p]url" }.
+                guard let pageData = try? await fetch(url, pageReferer, "GET", [:]) else { return [] }
+                let pageHTML = String(decoding: pageData, as: UTF8.self)
+                    .replacingOccurrences(of: #"\/"#, with: "/")
+                    .replacingOccurrences(of: #"\u0026"#, with: "&")
+                let episodeKey = "\"s\(query("ep") ?? "1")\""
+                let segment: String
+                if let range = pageHTML.range(of: episodeKey) { segment = String(pageHTML[range.lowerBound...]) }
+                else { segment = pageHTML }
+                for file in allCaptures(segment, #""file"\s*:\s*"(.*?)""#) {
+                    let found = parseFileList(file, url: url, pageReferer: pageReferer)
+                    if !found.isEmpty { return found }
+                }
+                return htmlSources(segment, url: url, pageReferer: pageReferer)
 
             case "rutube.ru", "www.rutube.ru":
                 let parts = url.pathComponents
@@ -117,7 +132,9 @@ enum EpisodeStreams {
                 let data = try await fetch(endpoint, referer: "https://rutube.ru/")
                 let json = try JSON.parse(data)
                 if json["detail"].exists && !json["detail"].isNull { return [] }
-                if let live = json["live_streams"].objectValue, live["hls"].exists, !json["live_streams"]["hls"].isNull { return [] }
+                let liveHLS = json["live_streams"]["hls"]
+                if let liveString = liveHLS.stringValue, !liveString.isEmpty { return [] }
+                if let liveArray = liveHLS.arrayValue, !liveArray.isEmpty { return [] }
                 let balancer = json["video_balancer"].str("m3u8")
                 guard !balancer.isEmpty, let m3u8 = webURL(balancer, relativeTo: url) else { return [] }
                 let playlist = String(decoding: try await fetch(m3u8, referer: "https://rutube.ru/"), as: UTF8.self)
@@ -218,7 +235,6 @@ enum EpisodeStreams {
                 let tsm = players["tsm"].arrayValue ?? []
                 let entry = tsm.first(where: { $0.int("episode") == ep && $0.str("type") == "TV" })
                     ?? tsm.first(where: { $0.int("episode") == ep && $0.str("type") != "TR" })
-                    ?? tsm.first
                 guard let entry else { return [] }
                 var out: [EpisodeStream] = []
                 let hls = entry["hls"]
@@ -344,20 +360,68 @@ enum EpisodeStreams {
     }
 
     private static func sibnet(_ html: String, url: URL, fetch: (URL, String?, String, [String: String]) async throws -> Data, pageReferer: String) async throws -> [EpisodeStream] {
-        guard let src = firstCapture(html, #"src:\s*"(.*?)""#) ?? firstCapture(html, #"src="(.*?\.mp4.*?)""#),
-              let absolute = webURL(src, relativeTo: URL(string: "https://video.sibnet.ru/")) else { return [] }
-        var head = URLRequest(url: absolute, timeoutInterval: 6)
-        head.httpMethod = "HEAD"
-        head.setValue(parserUA, forHTTPHeaderField: "User-Agent")
-        head.setValue(pageReferer, forHTTPHeaderField: "Referer")
-        if let (_, response) = try? await URLSession.shared.data(for: head), let final = response.url, direct(final) {
-            var s = EpisodeStream(url: final, height: 0)
+        var candidates: [String] = []
+        if let value = firstCapture(html, #"src:\s*"(.*?)""#) { candidates.append(value) }
+        candidates.append(contentsOf: allCaptures(html, #"src="(.*?\.mp4.*?)""#))
+        let base = URL(string: "https://video.sibnet.ru/")
+        var firstFallback: URL?
+        for src in candidates {
+            guard let absolute = webURL(src, relativeTo: base) else { continue }
+            if firstFallback == nil { firstFallback = absolute }
+            for method in ["HEAD", "GET"] {
+                var req = URLRequest(url: absolute, timeoutInterval: 6)
+                req.httpMethod = method
+                req.setValue(parserUA, forHTTPHeaderField: "User-Agent")
+                req.setValue(pageReferer, forHTTPHeaderField: "Referer")
+                var final: URL?
+                if method == "HEAD" {
+                    if let (_, response) = try? await URLSession.shared.data(for: req) { final = response.url }
+                } else if let (bytes, response) = try? await URLSession.shared.bytes(for: req) {
+                    bytes.task.cancel()
+                    final = response.url
+                }
+                if let final, final != absolute, direct(final) {
+                    var s = EpisodeStream(url: final, height: 0)
+                    s.referer = pageReferer
+                    return [s]
+                }
+            }
+            if direct(absolute) {
+                var s = EpisodeStream(url: absolute, height: 0)
+                s.referer = pageReferer
+                return [s]
+            }
+        }
+        if let firstFallback, direct(firstFallback) {
+            var s = EpisodeStream(url: firstFallback, height: 0)
             s.referer = pageReferer
             return [s]
         }
-        var s = EpisodeStream(url: absolute, height: 0)
-        s.referer = pageReferer
-        return direct(absolute) ? [s] : []
+        return []
+    }
+
+    /// Parses Allvideo-style `[360p]url,[480p]url` lists or a single direct URL.
+    private static func parseFileList(_ raw: String, url: URL, pageReferer: String) -> [EpisodeStream] {
+        var out: [EpisodeStream] = []
+        if raw.contains("[") {
+            let regex = try? NSRegularExpression(pattern: #"\[(\d{3,4})p\]([^,\[]+)"#)
+            let ns = raw as NSString
+            regex?.enumerateMatches(in: raw, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
+                guard let match else { return }
+                let height = Int(ns.substring(with: match.range(at: 1))) ?? 0
+                let link = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let media = webURL(link, relativeTo: url), direct(media) {
+                    var s = EpisodeStream(url: media, height: height)
+                    s.referer = pageReferer
+                    out.append(s)
+                }
+            }
+        } else if let media = webURL(raw, relativeTo: url), direct(media) {
+            var s = EpisodeStream(url: media, height: 0)
+            s.referer = pageReferer
+            out.append(s)
+        }
+        return out
     }
 
     /// Extracts `file` / `src` direct links from an HTML page (Allvideo, Myvi, etc.).
@@ -365,31 +429,26 @@ enum EpisodeStreams {
         let text = html.replacingOccurrences(of: #"\/"#, with: "/")
         var urls: [String] = []
         for pattern in [#""file"\s*:\s*"(.*?)""#, #"file:"(.*?)""#, #"src:\s*"(.*?)""#] {
-            if let value = firstCapture(text, pattern) { urls.append(value) }
+            for value in allCaptures(text, pattern) { urls.append(value) }
         }
         var out: [EpisodeStream] = []
+        var seen = Set<String>()
         for raw in urls {
-            // Allvideo style: [360p]url,[480p]url
-            if raw.contains("[") {
-                let regex = try? NSRegularExpression(pattern: #"\[(\d{3,4})p\]([^,\[]+)"#)
-                let ns = raw as NSString
-                regex?.enumerateMatches(in: raw, range: NSRange(location: 0, length: ns.length)) { match, _, _ in
-                    guard let match else { return }
-                    let h = Int(ns.substring(with: match.range(at: 1))) ?? 0
-                    let link = ns.substring(with: match.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let media = webURL(link, relativeTo: url), direct(media) {
-                        var s = EpisodeStream(url: media, height: h)
-                        s.referer = pageReferer
-                        out.append(s)
-                    }
-                }
-            } else if let media = webURL(raw, relativeTo: url), direct(media) {
-                var s = EpisodeStream(url: media, height: 0)
-                s.referer = pageReferer
-                out.append(s)
+            for item in parseFileList(raw, url: url, pageReferer: pageReferer) {
+                let key = "\(item.url.absoluteString)#\(item.height)"
+                if seen.insert(key).inserted { out.append(item) }
             }
         }
         return out.sorted { $0.height > $1.height }
+    }
+
+    private static func allCaptures(_ text: String, _ pattern: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            guard match.numberOfRanges > 1, match.range(at: 1).location != NSNotFound else { return nil }
+            return ns.substring(with: match.range(at: 1))
+        }
     }
 
     // MARK: helpers

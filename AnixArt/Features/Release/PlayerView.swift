@@ -1,5 +1,6 @@
 import SwiftUI
 import AVKit
+import AVFoundation
 import WebKit
 import UIKit
 
@@ -228,7 +229,9 @@ struct PlayerView: View {
             let target: Episode
             do {
                 target = try await APIClient.shared.episodeTarget(releaseId: request.releaseId, sourceId: sourceID, position: ep.position)
-            } catch APIError.network(_) where ep.iframe {
+            } catch {
+                // The embed page from the episode list is still playable when target resolution fails.
+                guard ep.iframe else { throw error }
                 target = ep
             }
             try Task.checkCancellation()
@@ -452,11 +455,17 @@ struct WebPlayerView: UIViewRepresentable {
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
         webView.customUserAgent = EpisodeStreams.userAgent
-        webView.load(URLRequest(url: url))
+        // Some embeds reject requests without a matching Referer; playback audio should ignore the silent switch.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        var request = URLRequest(url: url)
+        request.setValue(url.absoluteString, forHTTPHeaderField: "Referer")
+        webView.load(request)
         return webView
     }
 
@@ -466,11 +475,12 @@ struct WebPlayerView: UIViewRepresentable {
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "playback", contentWorld: .defaultClient)
         webView.navigationDelegate = nil
+        webView.uiDelegate = nil
         webView.stopLoading()
         webView.pauseAllMediaPlayback()
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         let owner: WebPlayerView
         init(owner: WebPlayerView) { self.owner = owner }
 
@@ -487,6 +497,44 @@ struct WebPlayerView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             if (error as NSError).code != NSURLErrorCancelled { owner.onFailure() }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            owner.onFailure()
+        }
+
+        private func sameHost(_ lhs: URL?, _ rhs: URL?) -> Bool {
+            guard let a = lhs?.host?.lowercased(), let b = rhs?.host?.lowercased() else { return false }
+            return a == b
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            guard let target = navigationAction.request.url else { decisionHandler(.cancel); return }
+            let scheme = target.scheme?.lowercased() ?? ""
+            if !["http", "https", "about", "blob", "data"].contains(scheme) {
+                decisionHandler(.cancel)
+                if UIApplication.shared.canOpenURL(target) { UIApplication.shared.open(target) }
+                return
+            }
+            if navigationAction.navigationType == .linkActivated && !sameHost(target, owner.url) {
+                decisionHandler(.cancel)
+                if UIApplication.shared.canOpenURL(target) { UIApplication.shared.open(target) }
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let target = navigationAction.request.url {
+                if sameHost(target, owner.url) {
+                    webView.load(URLRequest(url: target))
+                } else if UIApplication.shared.canOpenURL(target) {
+                    UIApplication.shared.open(target)
+                }
+            }
+            return nil
         }
     }
 }
