@@ -43,9 +43,17 @@ struct PostBlock: Identifiable, Codable, Hashable {
     }
 
     init(_ block: ArticleBlock) {
-        id = block.id.isEmpty ? String(UUID().uuidString.prefix(10)) : block.id
+        let resolvedId = block.id.isEmpty ? String(UUID().uuidString.prefix(10)) : block.id
+        id = resolvedId
         type = block.type
-        original = block.raw
+        // Server blocks always carry an id; keep the synthesized one for legacy payloads.
+        if block.raw["id"].stringValue == nil {
+            var obj = block.raw.objectValue ?? [:]
+            obj["id"] = .string(resolvedId)
+            original = .object(obj)
+        } else {
+            original = block.raw
+        }
         text = type == "list" ? block.items.map(\.articleText).joined(separator: "\n") : block.text.articleText
         caption = block.raw["data"].str("caption").articleText
         ordered = block.raw["data"].str("style") == "ordered"
@@ -61,14 +69,17 @@ struct PostBlock: Identifiable, Codable, Hashable {
         switch type {
         case "paragraph", "quote", "header":
             if !old["text"].exists || old.str("text").articleText != text {
-                data["text"] = .string(text.escapedPostText)
-                data["text_length"] = .num(text.utf16.count)
+                let escaped = text.escapedPostText
+                data["text"] = .string(escaped)
+                // The server measures and validates the serialized (escaped) text.
+                data["text_length"] = .num(escaped.utf16.count)
             }
             if type == "header", data["level"] == nil { data["level"] = 2 }
             if type == "quote" {
                 if old.str("caption").articleText != caption {
-                    data["caption"] = caption.isEmpty ? .null : .string(caption.escapedPostText)
-                    data["caption_length"] = caption.isEmpty ? .null : .num(caption.utf16.count)
+                    let escapedCaption = caption.escapedPostText
+                    data["caption"] = caption.isEmpty ? .null : .string(escapedCaption)
+                    data["caption_length"] = caption.isEmpty ? .null : .num(escapedCaption.utf16.count)
                 }
                 if data["alignment"] == nil { data["alignment"] = "left" }
             }
@@ -88,11 +99,11 @@ struct PostBlock: Identifiable, Codable, Hashable {
     func valid(_ limits: JSON) -> Bool {
         switch type {
         case "paragraph", "quote", "header":
-            return !text.trimmedPostText.isEmpty && text.utf16.count <= limits.int("max_\(type)_text_length", .max)
-                && caption.utf16.count <= limits.int("max_quote_caption_length", .max)
+            return !text.trimmedPostText.isEmpty && text.escapedPostText.utf16.count <= limits.int("max_\(type)_text_length", .max)
+                && caption.escapedPostText.utf16.count <= limits.int("max_quote_caption_length", .max)
         case "list":
             return !list.isEmpty && list.count <= limits.int("max_list_item_count", .max)
-                && list.allSatisfy { $0.utf16.count <= limits.int("max_list_item_text_length", .max) }
+                && list.allSatisfy { $0.escapedPostText.utf16.count <= limits.int("max_list_item_text_length", .max) }
         case "unsupported": return false
         default: return true
         }
@@ -119,8 +130,8 @@ struct ArticleDraft: Codable, Hashable {
         let api = APIClient.shared
         let prefix = suggestion ? "article/suggestion" : "article"
         let path = article.map { "\(prefix)/edit/\($0)" } ?? "\(prefix)/create/\(channel)"
-        let data = try JSONEncoder().encode(payload)
-        var body: [String: JSON] = ["payload": .string(String(decoding: data, as: UTF8.self))]
+        // `payload` is a raw JSON object on the wire (@JsonRawValue on Android), not a stringified JSON.
+        var body: [String: JSON] = ["payload": payload]
         if !suggestion {
             body["is_signed"] = .bool(signed)
             body["repost_article_id"] = repostId.map { .num($0) } ?? .null
@@ -140,9 +151,12 @@ enum EditorContent {
     static func fetch(token: String, jpeg: Data? = nil, link: String? = nil) async throws -> PostBlock {
         let failure = APIError.server(code: -1, message: "Не удалось прикрепить материал. Проверьте файл или ссылку и повторите попытку.")
         guard !token.isEmpty, var parts = URLComponents(string: "https://editor.anixsekai.com/") else { throw failure }
+        var service = "link"
         if let link {
-            guard let url = URL(string: link), url.scheme?.lowercased() == "https", url.host != nil else { throw failure }
-            parts.path = "/embed"
+            guard link.count <= 2048, let url = URL(string: link),
+                  let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme), url.host != nil else { throw failure }
+            service = isYouTubeLink(link) ? "youtube" : "link"
+            parts.path = "/embed/\(service)"
             parts.queryItems = [URLQueryItem(name: "url", value: link)]
         } else {
             parts.path = "/content/upload"
@@ -160,16 +174,26 @@ enum EditorContent {
             request.httpBody = data
         }
         let (bytes, response) = try await URLSession.shared.data(for: request)
+        if (response as? HTTPURLResponse)?.statusCode == 401 { throw APIError.unauthorized }
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSON.parse(bytes), json.bool("success") else { throw failure }
         if let link {
             guard var map = json.objectValue, json["hash"].exists else { throw failure }
             map.removeValue(forKey: "success")
             map["url"] = .string(link)
+            map["service"] = .string(service)
             return PostBlock("embed", data: .object(map))
         }
         let file = json["file"]
         guard file.str("url").hasPrefix("https://"), file["hash"].exists else { throw failure }
         return PostBlock("media", data: ["items": .array([file]), "item_count": 1])
+    }
+
+    /// Same hosts as Android's `EditorLinks` YouTube regex: youtube.com (watch/embed/shorts/live/v/e) and youtu.be.
+    static func isYouTubeLink(_ link: String) -> Bool {
+        guard let host = URL(string: link)?.host?.lowercased() else { return false }
+        if host == "youtu.be" || host == "www.youtu.be" { return true }
+        let bases = ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"]
+        return bases.contains(host)
     }
 }

@@ -106,6 +106,7 @@ private struct PostComposer: View {
     @State private var draftConflict = false
     @State private var restored = false
     @State private var success = false
+    @State private var baseline: ArticleDraft?
 
     private var repostID: Int? { repost?.id ?? article?.repostArticleRaw.optInt("id") }
     private var key: String {
@@ -181,12 +182,16 @@ private struct PostComposer: View {
                     if saved.revision == draft.revision { draft = saved; restored = true }
                     else { draftConflict = true }
                 }
+                baseline = draft
                 initialized = true
             }
             await prepare()
         }
         .onChange(of: draft) { value in
-            if initialized && !success && !draftConflict { UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key) }
+            // Only user edits differ from the untouched baseline; opening the editor must not create a draft.
+            if initialized && !success && !draftConflict, value != baseline {
+                UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key)
+            }
         }
         .alert("На сервере запись изменилась", isPresented: $draftConflict) {
             Button("Открыть черновик") {
@@ -251,6 +256,18 @@ private struct PostComposer: View {
         } catch { problem = errorMessage(error) }
     }
 
+    /// Short-lived upload token expired (401 from the editor service): ask the API for a fresh one.
+    @MainActor private func refreshMediaToken() async -> Bool {
+        let api = APIClient.shared
+        guard let result = try? await api.get("channel/\(channel.id)/editor/available", query: [
+            "is_suggestion": String(suggestion), "is_edit_mode": String(article != nil)
+        ]) else { return false }
+        guard let j = try? api.editorResponse(result, messages: [:]) else { return false }
+        mediaToken = j.str("media_upload_token")
+        if j["limits"].objectValue != nil { limits = j["limits"] }
+        return !mediaToken.isEmpty
+    }
+
     @MainActor private func attach(item: PhotosPickerItem? = nil, link: String? = nil) async {
         guard !busy else { return }
         busy = true
@@ -258,8 +275,16 @@ private struct PostComposer: View {
         do {
             var jpeg: Data?
             if let item { jpeg = try await editorJPEG(item) }
-            let block = try await EditorContent.fetch(token: mediaToken, jpeg: jpeg, link: link)
-            draft.blocks.append(block)
+            do {
+                let block = try await EditorContent.fetch(token: mediaToken, jpeg: jpeg, link: link)
+                draft.blocks.append(block)
+            } catch APIError.unauthorized {
+                guard await refreshMediaToken() else {
+                    throw APIError.server(code: -1, message: "Сессия загрузки истекла. Откройте редактор заново.")
+                }
+                let block = try await EditorContent.fetch(token: mediaToken, jpeg: jpeg, link: link)
+                draft.blocks.append(block)
+            }
             problem = nil
         } catch { problem = errorMessage(error) }
     }

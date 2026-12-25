@@ -659,8 +659,13 @@ extension APIClient {
         return pageProfiles(try await postOK("article/votes/\(id)/\(page)", query: q))
     }
 
-    func articleEvent(id: Int, type: String = "hit") async throws -> JSON {
-        try await postOK("article/event", body: ["articleId": .num(id), "type": .string(type)])
+    /// View/read events for the recommendation feed. `type`: VIEW|OPEN|READ; `entryPoint`: UNKNOWN|ARTICLE|CHANNEL|FEED|LATEST|SEARCH.
+    func articleEvent(ids: [Int], type: String, entryPoint: String) async throws -> JSON {
+        try await postOK("article/event", body: [
+            "type": .string(type),
+            "entry_point": .string(entryPoint),
+            "articles": .array(ids.map { .num($0) })
+        ])
     }
 
     func channels(page: Int, isBlog: Bool? = nil, isSubscribed: Bool? = nil, permission: Int? = nil, sort: Int? = 1) async throws -> PageResult<Channel> {

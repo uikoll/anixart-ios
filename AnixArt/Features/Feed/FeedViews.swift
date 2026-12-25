@@ -185,7 +185,7 @@ struct PagedArticlesView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
-                LoadingMoreRow(isLoading: feed.isLoadingMore)
+                PageFooter(feed: feed)
             }
         }
         .refreshable { await feed.reload() }
@@ -330,7 +330,11 @@ struct FeedArticlesPane: View {
     }
 
     var body: some View {
-        PagedArticlesView(feed: feed, emptyTitle: "Ой, а подписок-то нет!", emptyMessage: "Подпишитесь на каналы и блоги, чтобы видеть их записи здесь")
+        if tab == .latest {
+            PagedArticlesView(feed: feed, emptyTitle: "Записей пока нет", emptyMessage: "Свежие записи каналов и блогов появятся здесь")
+        } else {
+            PagedArticlesView(feed: feed, emptyTitle: "Ой, а подписок-то нет!", emptyMessage: "Подпишитесь на каналы и блоги, чтобы видеть их записи здесь")
+        }
     }
 }
 
@@ -549,6 +553,7 @@ struct ArticleView: View {
             do {
                 _ = try await APIClient.shared.articleVote(id: a.id, vote: vote)
                 await load()
+                NotificationCenter.default.post(name: .feedContentChanged, object: nil)
             } catch { session.handleError(error) }
             likeBusy = false
         }
@@ -562,6 +567,9 @@ struct ArticleView: View {
             await MainActor.run {
                 article = a
                 loading = false
+            }
+            if !a.isDeleted {
+                _ = try? await APIClient.shared.articleEvent(ids: [articleId], type: "READ", entryPoint: "ARTICLE")
             }
         } catch {
             await MainActor.run {
@@ -660,9 +668,24 @@ struct ArticleBody: View {
                 }
                 .buttonStyle(.plain)
             }
+        case "unsupported":
+            HStack(spacing: 8) {
+                Image(systemName: "square.dashed").foregroundColor(p.textTertiary)
+                Text("Неподдерживаемый блок").font(.system(size: 13, weight: .medium)).foregroundColor(p.textSecondary)
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         default:
             if !b.text.isEmpty {
                 Text(b.text.articleText).font(.system(size: 14)).foregroundColor(p.textPrimary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Неподдерживаемый блок")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(p.textSecondary)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
         }
     }
@@ -922,16 +945,19 @@ struct ChannelArticlesFeed: View {
 
     var body: some View {
         LazyVStack(spacing: 10) {
-            ForEach(feed.items) { a in
-                ArticleCard(article: a) { Task { await feed.reload() } }
-                    .onAppear { Task { await feed.loadMoreIfNeeded(current: a) } }
+            if feed.isLoading && feed.items.isEmpty {
+                LoadingView(text: "Загружаем записи...").frame(minHeight: 220)
+            } else {
+                ForEach(feed.items) { a in
+                    ArticleCard(article: a) { Task { await feed.reload() } }
+                        .onAppear { Task { await feed.loadMoreIfNeeded(current: a) } }
+                }
+                if let problem = feed.error, feed.items.isEmpty {
+                    ErrorRetryView(message: problem) { Task { await feed.reload() } }
+                } else if feed.items.isEmpty && feed.loadedOnce {
+                    EmptyStateView(icon: "doc.text", title: "Записей пока нет", message: "Канал ещё не публиковал записи").frame(minHeight: 220)
+                }
             }
-            if let problem = feed.error, feed.items.isEmpty {
-                ErrorRetryView(message: problem) { Task { await feed.reload() } }
-            } else if feed.items.isEmpty && feed.loadedOnce {
-                EmptyStateView(icon: "doc.text", title: "Записей пока нет", message: "Канал ещё не публиковал записи").frame(minHeight: 220)
-            }
-            LoadingMoreRow(isLoading: feed.isLoadingMore)
         }
         .padding(.horizontal, 12)
         .task { await feed.loadFirstIfNeeded() }

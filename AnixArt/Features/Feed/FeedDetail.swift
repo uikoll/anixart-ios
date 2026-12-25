@@ -183,18 +183,35 @@ private struct FeedDetailResults: View {
                 .padding()
             }
         }
-        .refreshable { await feed.reload() }
+        .refreshable {
+            await feed.reload()
+            await loadChannel()
+        }
         .task {
-            if let id = detail.channelId, session.isAuthorized {
-                channel = try? await APIClient.shared.channel(id: id)
-            }
+            await loadChannel()
             await feed.loadFirstIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .feedContentChanged)) { _ in
+            Task {
+                await feed.reload()
+                await loadChannel()
+            }
         }
         .sheet(item: $member) { member in
             if let channel {
-                ChannelMemberSheet(channel: channel, member: member) { Task { await feed.reload() } }
+                ChannelMemberSheet(channel: channel, member: member) {
+                    Task {
+                        await feed.reload()
+                        await loadChannel()
+                    }
+                }
             }
         }
+    }
+
+    @MainActor private func loadChannel() async {
+        guard let id = detail.channelId, session.isAuthorized else { return }
+        if let loaded = try? await APIClient.shared.channel(id: id) { channel = loaded }
     }
 
     @ViewBuilder private func row(_ entry: FeedEntry) -> some View {
@@ -260,6 +277,7 @@ private struct ChannelMemberSheet: View {
     @State private var problem: String?
     private var admin: Bool { member.raw.int("permission") == 1 }
     private var blocked: Bool { member.isBlocked || member.raw.bool("is_perm_blocked") }
+    private var reasonValid: Bool { blocked || (5...250).contains(reason.trimmedPostText.count) }
 
     var body: some View {
         NavigationStack {
@@ -274,12 +292,15 @@ private struct ChannelMemberSheet: View {
                 if !admin {
                     if !blocked {
                         TextField("Причина блокировки", text: $reason, axis: .vertical)
+                        if !reasonValid {
+                            Text("Причина — от 5 до 250 символов").font(.footnote).foregroundColor(.secondary)
+                        }
                         Toggle("Показывать причину", isOn: $showReason)
                         Toggle("Навсегда", isOn: $permanent)
                         if !permanent { Stepper("Дней · \(days)", value: $days, in: 1...365) }
                     }
                     Button(blocked ? "Разблокировать" : "Заблокировать", role: .destructive) { confirmBlock = true }
-                        .disabled(!blocked && reason.trimmedPostText.isEmpty)
+                        .disabled(!reasonValid)
                         .alert(blocked ? "Разблокировать \(member.login)?" : "Заблокировать \(member.login)?", isPresented: $confirmBlock) {
                             Button("Подтвердить", role: .destructive) { Task { await save(role: false) } }
                             Button("Отмена", role: .cancel) {}
