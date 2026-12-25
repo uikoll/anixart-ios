@@ -1,8 +1,155 @@
-﻿# AnixArt for iOS
+﻿# AnixArt для iOS
 
-Native SwiftUI port of AnixArt 11.2 (`com.swiftsoft.anixartd`) for iPhone and iPad.
+Нативный порт Android-приложения **AnixArt 11.2** (`com.swiftsoft.anixartd`, versionCode `26122510`) на iPhone и iPad.
+Написан с нуля на **Swift 5.9 + SwiftUI** (iOS 16+), работает с тем же самым API (`https://api-s.anixsekai.com/`), что и оригинал.
 
-- API: `https://api-s.anixsekai.com/`
-- Build: unsigned IPA (ad-hoc signed) published in Releases, tag `build`
-- Building: `xcodegen generate && xcodebuild -project AnixArt.xcodeproj -scheme AnixArt -sdk iphoneos build`
+Это отдельная папка под приложение — следующие порты кладутся рядом по той же схеме (`<App>-iOS/`).
 
+---
+
+## Готовый IPA
+
+- **Файл:** `ipa/AnixArt-11.2-unsigned.ipa` (собирается автоматически, ad-hoc подпись)
+- **GitHub Releases:** тег `build` → `https://github.com/uikoll/anixart-ios/releases/download/build/AnixArt-11.2-unsigned.ipa`
+- **Лог сборки:** `https://github.com/uikoll/anixart-ios/releases/download/build/build.log`
+
+IPA **не подписан сертификатом Apple** (это невозможно без вашего Apple ID). Перед установкой на iPhone его нужно переподписать своим бесплатным/платным Apple ID через Sideloadly, AltStore, ESign, TrollStore и т.п. — приложение уже собрано под `arm64` и готово к переподписи.
+Bundle ID: `com.swiftsoft.anixart` (меняется при переподписи).
+
+### Сборка из исходников
+
+```bash
+brew install xcodegen
+xcodegen generate
+xcodebuild -project AnixArt.xcodeproj -scheme AnixArt -configuration Release -sdk iphoneos \
+  -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+
+mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/AnixArt.app Payload/
+codesign --force --sign - --timestamp=none Payload/AnixArt.app
+zip -qry AnixArt-11.2-unsigned.ipa Payload
+```
+
+Для сборки со своей подписью: в `project.yml` заменить `CODE_SIGNING_ALLOWED: "NO"` на `"YES"`, `DEVELOPMENT_TEAM: "<TeamID>"`, `CODE_SIGN_STYLE: Automatic` и собрать `xcodebuild archive` + `-exportArchive` с `ExportOptions.plist` (ad-hoc/development).
+
+CI: `.github/workflows/build.yml` — на каждый push в `main` собирает IPA на `macos-15`, пакует и выкладывает в релиз `build` (ассеты `AnixArt-11.2-unsigned.ipa`, `build.log`). Ассеты в репозитории — base64 (`assets_b64/`), workflow декодирует иконку перед сборкой.
+
+---
+
+## Структура
+
+```
+AnixArt-iOS/
+├─ project.yml                    XcodeGen-конфиг (bundle id, Info.plist, иконка, launch-цвет)
+├─ AnixArt/
+│  ├─ App/
+│  │  ├─ AnixArtApp.swift         точка входа, deep links (anixart://, https://anixart.tv/release/…)
+│  │  ├─ RootView.swift           тема, тосты, auth-sheet, floating tab bar, MainHeader
+│  │  └─ Navigation.swift         enum Route + маршрутизация (withAppRoutes)
+│  ├─ Core/
+│  │  ├─ JSONValue.swift          динамический JSON (API отдаёт разнотипные поля)
+│  │  ├─ APIClient.swift          HTTP-клиент: зеркала API, token, формы, multipart, ошибки
+│  │  ├─ AnixartAPI.swift         все эндпоинты (Retrofit → async/await), 0-based страницы
+│  │  ├─ Models.swift             Release, Profile, Episode, Collection, Article, Channel, Comment…
+│  │  ├─ Session.swift            авторизация, токен, профиль, Prefs, тосты
+│  │  ├─ Feeds.swift              PagedFeed<T> — пагинация «до пустой страницы»
+│  │  ├─ PagedViews.swift         переиспользуемые списки (релизы, коллекции, профили, комментарии)
+│  │  ├─ Theme.swift              палитра из ресурсов Android (day/night/deep black), стили кнопок
+│  │  └─ Components.swift         RemoteImage+кэш, карточки, шиты, статусы, пустые состояния
+│  ├─ Features/
+│  │  ├─ Auth/AuthView.swift              вход, регистрация + код, восстановление пароля
+│  │  ├─ Home/HomeView.swift              9 вкладок + «Моя вкладка» (кастомный фильтр)
+│  │  ├─ Discover/DiscoverView.swift      баннеры, супер-меню, рекомендации, смотрят, коллекции, комментарии; Популярное; Расписание
+│  │  ├─ Discover/FilterView.swift        редактор фильтра + результаты (жанры, годы, серии, длительность, возраст, исключения)
+│  │  ├─ Search/SearchView.swift          поиск: релизы, коллекции, каналы, профили, записи + история
+│  │  ├─ Bookmarks/BookmarksView.swift    8 вкладок, сортировка 1–8, фильтр анонсов, случайный релиз
+│  │  ├─ Release/ReleaseView.swift        страница релиза целиком
+│  │  ├─ Release/PlayerView.swift         AVPlayer (HLS/MP4) + WKWebView (iframe), следующая серия, прогресс/история
+│  │  ├─ Comments/CommentsView.swift       комментарии, ответы, лайки/дизлайки (1/2), спойлеры, удаление
+│  │  ├─ Collections/CollectionsView.swift хаб, список, страница, редактор, пикер «Добавить в коллекцию»
+│  │  ├─ Profile/ProfileView.swift        свой/чужой профиль, статистика, списки, оценки, коллекции, комментарии, друзья
+│  │  ├─ Profile/ProfileEditView.swift    аватар (PhotosPicker), статус, соцсети, логин, пароль, удаление аккаунта, блоклист
+│  │  ├─ Feed/FeedViews.swift             лента (моя/свежее/управляемые), статьи (блоки), каналы, подписки
+│  │  ├─ Notifications/NotificationsView.swift уведомления + настройки уведомлений
+│  │  └─ Settings/SettingsView.swift      тема, вид списков, вкладки по умолчанию, плеер, кэш, аккаунт, о приложении
+│  └─ Resources/Assets.xcassets          AppIcon (1024, из вектора ic_launcher), AccentColor, LaunchBackground
+├─ assets_b64/                    иконка в base64 (декодируется в CI)
+├─ ipa/                           готовый IPA (кладётся после сборки)
+└─ .github/workflows/build.yml    CI: XcodeGen → xcodebuild → IPA → Release
+```
+
+---
+
+## Что портировано (паритет с Android 11.2)
+
+**Навигация:** 4 вкладки + круглая кнопка поиска (Главная, Обзор, Закладки, Лента), шапка с логотипом, уведомлениями, настройками и аватаром; гостевой режим и авторизация по токену.
+
+**Главная:** вкладки «Моя вкладка», Аниме (Япония), Дунхуа (Китай), Последнее, Онгоинги, Анонсы, Завершенные, Фильмы, OVA; настройка вкладки через фильтр; долгое нажатие на «Мою вкладку» — переименование; выбор вкладки по умолчанию; сетка/список; pull-to-refresh и бесконечная прокрутка.
+
+**Обзор:** карусель баннеров (релиз / коллекция / внешняя ссылка), супер-меню (Популярное, Расписание, Коллекции, Фильтр, Рандом), «Рекомендации», «Смотрят сейчас», «Обсуждаемое сегодня», «Коллекции недели», «Комментарии недели», ссылки футера. «Популярное»: Онгоинги / Завершенные / Фильмы / OVA. «Расписание»: 7 дней недели, начиная с сегодняшнего.
+
+**Фильтр:** сортировка (8 вариантов), страна, категория, статус, жанры (77 + секции, режимы Все/Хотя бы один/Исключить), годы от/до, сезон, эпизоды, длительность эпизода, возрастной рейтинг, исключения закладок, студия. Применение к «Моей вкладке» с сохранением локально.
+
+**Поиск:** 5 областей (Релизы, Коллекции, Каналы, Профили, Записи), debounce, история поиска (локально, с очисткой), поиск по заголовку, подписка на каналы из результатов. Для релизов — заголовок `API-Version: v2` и разбор `{releases:[…]}`.
+
+**Закладки:** Коллекции, История, Избранное, Смотрю, В планах, Просмотрено, Отложено, Брошено; сортировка 1–8 (`sort=1…8`, всегда передаётся), фильтр анонсов `filter_announce=0/1/2`, случайный релиз, создание коллекций.
+
+**Релиз:** постер, названия (RU/оригинал), оценка и число голосов, факты (категория, год, эпизоды, сезон, длительность, статус, возраст), кнопка «Смотреть/Продолжить/Анонс», плитки «В список», «Избранное», «Комментарии», «В коллекцию», «Поделиться»; описание, франшиза (`related/{id}/{page}` с `API-Version: v2`), «Рекомендуем также», кадры (лайтбокс), подробности, оценки и списки (распределение 5→1, звёзды, голосование 1–5, удаление оценки, счётчики списков), коллекции с релизом, эпизоды (варианты озвучек/субтитров, источники, серии, «филлер», просмотрено, сортировка, «Показать все»), комментарии (превью + все), 18+ гейт, «Ещё случайный», свои списки (`profile/list/add|delete` — одна операция).
+
+**Плеер:** `episode/target` для свежей ссылки; прямые `.m3u8/.mp4` — нативный `AVPlayerViewController` (PiP, AirPlay, управление); `iframe` — `WKWebView` с мобильным UA и inline-воспроизведением. Отметка просмотра (`episode/watch`) и история (`history/add`), сохранение позиции серии, «Следующая», повтор при ошибке, «Открыть в Safari».
+
+**Комментарии:** список (сортировка 1 — новые), ответы (эндпоинт-квадрат: `replies/{id}/0?sort={page}`), добавление (parent/replyTo/spoiler), удаление своих, лайк/дизлайк (1/2, повторный тап снимает), скрытие спойлеров.
+
+**Коллекции:** хаб (`weekly`, `my`, `recommended`), все коллекции/избранные, страница (обложка, автор, счётчики, избранное, «Поделиться», релизы, описание, удаление/редактирование своих), редактор (название 10–60, описание, приватность, выбор релизов 1..100, обложка-заглушка), пикер на странице релиза (добавить/убрать, создать с релизом).
+
+**Профиль:** свой и чужой; шапка с градиентом, аватар, логин, верификация/спонсор/значок, онлайн/последняя активность, статус, роли, баннеры (бан, удаление, приватность, блокировка), кнопки дружбы (заявка/принять/удалить), «Ещё» (поделиться, копировать ссылку, блок/разблок), друзья (превью + список), секции «Статистика» (списки, серии, время, динамика, любимые жанры), «Списки» (5 статусов, сортировка/фильтр), «Оценки» (оценённые/неоценённые), «Коллекции», «Комментарии» (к релизам/записям/коллекциям). Друзья: мои друзья, входящие, исходящие, рекомендации.
+
+**Редактирование профиля:** смена аватара (PhotosPicker → JPEG 1024 → multipart `image`+`name`), удаление аватара, статус, соцсети (VK/TG/Instagram/TikTok/Discord с нормализацией URL и кодами ошибок 2–6), смена ника (коды 2–4), смена пароля (новый токен из ответа), блоклист, удаление аккаунта (запрос с паролем, статус, отмена), выход.
+
+**Лента:** «Моя лента» (`feed/all`, фильтр дат 0–5), «Свежее» (`feed/latest/all`), «Управляемые» (`channel/all` с `permission=1, is_blog=false, is_subscribed`), карточки записей (превью, обложка, лайк, комментарии, репосты), страница записи с рендером блоков (header, paragraph, quote, delimiter, list, media, embed), каналы (подписка/отписка, колокол/мьют, шапка, описание, записи, поиск).
+
+**Уведомления:** список с иконками типов, цель перехода (релиз / запись / профиль), отметка о прочтении, удаление всех, настройки уведомлений (9 переключателей + выбор списков).
+
+**Настройки:** тема (Выключена / Включена / По умолчанию), «Глубокий чёрный», вид отображения релизов (список/карточки), вкладка главной и закладок по умолчанию, «Продолжить просмотр», компактное меню, автовоспроизведение/продолжение/горизонтальный плеер, очистка кэша (URL+память), история поиска, аккаунт, ссылки (VK, Telegram, условия, правила), версия 11.2 (26122510).
+
+**Авторизация:** вход (логин/пароль, коды ошибок 2/3), регистрация (логин 3–20, email, пароль 6–32, чекбокс согласия, код из письма, `hash`, повторная отправка, занятые логины → `suggested_logins`), восстановление пароля (код 3 «уже отправлено» обрабатывается как успех, смена пароля, коды 4/5/6).
+
+---
+
+## Осознанные отличия от Android-версии
+
+Портировано всё, что имеет смысл на iOS; ниже — места, где Android-специфика заменена нативным аналогом или не переносилась:
+
+| Android | iOS-порт |
+|---|---|
+| Yandex Ads, AppMetrica, Firebase Analytics/Push | выключено (реклама и телеметрия не портировались) |
+| Вход через VK / Google / Telegram / Yandex, QR-вход | только вход по логину/паролю + регистрация/восстановление (нативные SDK требуют сертификаты и платформенные ключи) |
+| Парсеры источников (Kodik, Sibnet, Anilibria, VK и т.д.) и SwiftPlayer | прямые ссылки — `AVPlayer`; iframe-источники — `WKWebView` (страница источника сама решает, как играть) |
+| Загрузки серий, Torlook, сторонние плееры, AnixPlayer | нет (iOS-ограничения песочницы; кнопки скачивания не показываются) |
+| Редактор статей/каналов, значки-витрина, темы профиля | чтение статей/каналов есть; создание и витрина не портировались |
+| Смена иконки приложения (4 варианта) | одна иконка (ночной вариант `ic_launcher` из ресурсов) |
+| Lottie-анимации, shimmer-скелетоны | нативные ProgressView/плейсхолдеры |
+| «Продолжить просмотр» в шапке | позиция хранится локально и на сервере, кнопка «Продолжить» на странице релиза |
+
+---
+
+## Технические заметки по API (проверено на живом сервере)
+
+- Все ответы — HTTP 200 JSON с полем `code`: `0` успех, `1` ошибка, `401` токен, `402/403` бан. `APIClient.check` превращает это в `APIError`.
+- `token` передаётся query-параметром всегда (даже в POST).
+- Пагинация **0-based**, страница 25 элементов; `total_page_count` ненадёжен (фильтр отдаёт 0) — `PagedFeed` листает до короткой/пустой страницы.
+- `auth/*` — `application/x-www-form-urlencoded`; `X-Long-Code: 1` на signUp/resend/restore.
+- `search/releases/{page}` — заголовок `API-Version: v2`, ответ `{code, related, releases}` (не `content`); тело `{query, searchBy}`; `searchBy` 0 — название.
+- `search/channels` и `search/articles` — snake_case поля тела (`is_blog`, `is_subscribed`, `channel_id`).
+- `favorite/all`, `profile/list/all` — `sort` 1–8 обязателен, `filter_announce` 0/1/2.
+- `profile/list/add/{status}/{id}` перемещает релиз одним вызовом; `delete` — убирает.
+- Комментарии: `vote` 1 = лайк, 2 = дизлайк (повторный тот же — снять); ответы: `POST …/replies/{commentId}/0?sort={page}`.
+- `type/all` — 405 вариантов озвучек; `episode/{r}/{type}/{source}?sort=1|2`.
+- `collection/{id}` → `{collection, watching_count, plan_count, completed_count, hold_on_count, dropped_count}`.
+- `Profile.sponsorshipExpires` — camelCase, остальное snake_case; `profileToken` в SignIn/Verify/RestoreVerify.
+- Баннеры Discover: `type` 1 — релиз (id), 2 — URL, 3 — коллекция (id).
+- `related/{id}/{page}` — заголовок `API-Version: v2`.
+- Уведомления полиморфны по `type`: `friend, episode, releaseComment, collectionComment, article, articleComment, relatedRelease` и их `my*`-варианты.
+
+## Скриншоты/проверка
+
+Сборка проверяется в CI (Xcode 16, iOS 16 deployment target). Сетевые сценарии проверены на живом API: `config/urls`, `discover/hub`, `filter/{page}`, `release/{id}`, `release/random`, `release/comment/all`, `episode/*`, `search/releases`, `schedule`, `collection/{id}`.
