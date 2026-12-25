@@ -245,9 +245,11 @@ struct PlayerView: View {
                 lastPosition = index == request.startIndex ? Double(request.startPosition) : 0
             }
             if !EpisodeStreams.direct(url) {
-                webURL = ep.iframe ? EpisodeStreams.webURL(ep.url) ?? url : url
+                // iframe sources load through anixmirai.com/iframe?url=…; loading the raw page gives
+                // the source's 404/"страницы не существует" stub.
+                webURL = ep.iframe ? (EpisodeStreams.iframeEmbedURL(url) ?? url) : url
             } else if ep.iframe, let original = EpisodeStreams.webURL(ep.url), !EpisodeStreams.direct(original) {
-                webURL = original
+                webURL = EpisodeStreams.iframeEmbedURL(original) ?? original
             }
             streams = candidates
             active = candidates.first
@@ -452,7 +454,9 @@ struct WebPlayerView: UIViewRepresentable {
         })();
         """
         config.userContentController.add(context.coordinator, contentWorld: .defaultClient, name: "playback")
-        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
+        // Inject into subframes too: the iframe proxy embeds the actual player (Kodik etc.) as a child frame,
+        // so the <video> element lives there and top-document listeners would never see its events.
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -485,7 +489,11 @@ struct WebPlayerView: UIViewRepresentable {
         init(owner: WebPlayerView) { self.owner = owner }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, let values = message.body as? [String: Any],
+            if !message.frameInfo.isMainFrame {
+                // Subframe playback is tracked only inside AnixArt's own iframe wrapper (anixmirai.com/iframe).
+                guard owner.url.host?.lowercased().hasSuffix("anixmirai.com") == true else { return }
+            }
+            guard let values = message.body as? [String: Any],
                   let time = values["time"] as? Double, time.isFinite, time >= 0, time < 86400 else { return }
             owner.onProgress(time, EpisodeStreams.webURL(values["src"] as? String ?? ""))
             if values["ended"] as? Bool == true { owner.onEnd() }

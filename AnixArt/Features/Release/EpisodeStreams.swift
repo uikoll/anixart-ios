@@ -52,6 +52,14 @@ enum EpisodeStreams {
         ["m3u8", "mp4", "m4v"].contains(url.pathExtension.lowercased())
     }
 
+    /// AnixArt's iframe proxy (`IFRAME_EMBED_URL`): raw embed pages refuse to load outside it (they answer
+    /// "Извините, но данной страницы не существует"), so iframe sources are wrapped as `/iframe?url=<encoded>`.
+    static func iframeEmbedURL(_ target: URL) -> URL? {
+        let encoded = target.absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        guard !encoded.isEmpty else { return nil }
+        return URL(string: "https://anixmirai.com/iframe?url=" + encoded)
+    }
+
     static func allowsDownload(_ episode: Episode) -> Bool {
         guard episode.source?.isDownloadDisabled != true, let host = webURL(episode.url)?.host?.lowercased() else { return false }
         // Mail.ru, AniLibria, RuTube and OK.ru forbid downloading in the original app.
@@ -288,11 +296,14 @@ enum EpisodeStreams {
         guard let endpoint = api.url else { return [] }
         let data = try await fetch(endpoint, "https://kodikplayer.com/", "GET", [:])
         let json = try JSON.parse(data)
+        // kodikres answers {"links":{"360":{"Src":"//cdn/…/360.mp4:hls:manifest.m3u8","Type":"application/x-mpegURL"}, …}}.
+        // Older mirrors returned the quality map at the top level with lowercase "src"; accept both shapes.
+        let links: JSON = json["links"].objectValue != nil ? json["links"] : json
         return heights.compactMap { h in
-            let quality = json["\(h)"]
-            var src = quality.str("src", quality[0].str("src"))
+            let quality = links["\(h)"]
+            var src = quality.str("Src", quality.str("src", quality[0].str("Src", quality[0].str("src"))))
             guard !src.isEmpty else { return nil }
-            // Primary map uses the master playlist.
+            // Legacy maps point at the media playlist; primary ones already use the master manifest.
             if src.contains(":hls:hls.m3u8") {
                 src = src.replacingOccurrences(of: ":hls:hls.m3u8", with: ":hls:manifest.m3u8")
             }
