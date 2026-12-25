@@ -322,7 +322,7 @@ struct SettingsView: View {
     }
 
     private func refreshCacheInfo() {
-        let bytes = URLCache.shared.currentDiskUsage + URLCache.shared.currentMemoryUsage
+        let bytes = ImageCache.shared.bytes
         let mb = Double(bytes) / (1024 * 1024)
         cacheText = mb < 0.1 ? "Кэш пуст" : String(format: "Занято %.1f МБ", mb)
     }

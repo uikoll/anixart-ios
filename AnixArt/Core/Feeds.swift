@@ -34,12 +34,14 @@ final class PagedFeed<Item: Identifiable & Hashable>: ObservableObject {
     func reload() async {
         generation += 1
         let gen = generation
+        isLoadingMore = false
         isLoading = true
         error = nil
         do {
             let r = try await source(0)
             guard gen == generation else { return }
-            items = r.items
+            var ids = Set<Item.ID>()
+            items = r.items.filter { ids.insert($0.id).inserted }
             page = 0
             hasMore = r.hasMore && !r.items.isEmpty
             loadedOnce = true
@@ -47,6 +49,7 @@ final class PagedFeed<Item: Identifiable & Hashable>: ObservableObject {
         } catch let err {
             guard gen == generation else { return }
             isLoading = false
+            guard !Task.isCancelled else { return }
             loadedOnce = true
             if case APIError.unauthorized = err {
                 error = "Требуется авторизация"
@@ -68,16 +71,18 @@ final class PagedFeed<Item: Identifiable & Hashable>: ObservableObject {
         let gen = generation
         do {
             let r = try await source(next)
-            guard gen == generation else { isLoadingMore = false; return }
-            let existing = Set(items.map { $0.id })
-            let fresh = r.items.filter { !existing.contains($0.id) }
+            guard gen == generation else { return }
+            var existing = Set(items.map { $0.id })
+            let fresh = r.items.filter { existing.insert($0.id).inserted }
             items.append(contentsOf: fresh)
             page = next
-            hasMore = r.hasMore && !r.items.isEmpty
+            hasMore = r.hasMore && !fresh.isEmpty
+            error = nil
             isLoadingMore = false
-        } catch {
+        } catch let err {
+            guard gen == generation else { return }
             isLoadingMore = false
-            hasMore = false
+            if !Task.isCancelled { error = errorMessage(err) }
         }
     }
 

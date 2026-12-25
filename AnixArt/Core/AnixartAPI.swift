@@ -86,7 +86,7 @@ extension APIClient {
     // MARK: - Config
 
     func fetchConfigURLs() async -> [String] {
-        if let j = try? await get("config/urls"),
+        if let j = try? await get("config/urls", query: ["version_code":"26122510", "is_beta":"false"], token: ""),
            let urls = j["api_urls"].arrayValue?.compactMap({ $0.stringValue }), !urls.isEmpty {
             return urls.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         }
@@ -503,7 +503,12 @@ extension APIClient {
     }
 
     func collection(id: Int) async throws -> JSON {
-        try await getOK("collection/\(id)")
+        let response = try await get("collection/\(id)")
+        switch response.int("code") {
+        case 2, 3, 4:
+            throw APIError.server(code: response.int("code"), message: "Коллекция закрыта или удалена автором")
+        default: return try check(response)
+        }
     }
 
     func collectionReleases(id: Int, page: Int) async throws -> PageResult<Release> {
@@ -535,7 +540,7 @@ extension APIClient {
         try await getOK("collectionMy/release/remove/\(collectionId)", query: ["release_id": "\(releaseId)"])
     }
 
-    func collectionMyForRelease(releaseId: Int, page: Int = 1) async throws -> PageResult<Collection> {
+    func collectionMyForRelease(releaseId: Int, page: Int = 0) async throws -> PageResult<Collection> {
         pageCollections(try await getOK("collectionMy/all/release/\(releaseId)/\(page)"))
     }
 
@@ -624,7 +629,9 @@ extension APIClient {
     }
 
     func article(id: Int) async throws -> Article {
-        let j = try await getOK("article/\(id)")
+        let j = try await get("article/\(id)")
+        if j.int("code") == 2 { throw APIError.server(code: 2, message: "Запись удалена или недоступна") }
+        try check(j)
         return Article(j["article"])
     }
 
@@ -747,9 +754,8 @@ extension APIClient {
     }
 
     func report(kind: String, target: Int, reasonId: Int?, message: String?) async throws -> JSON {
-        var body: [String: JSON] = ["target": .num(target)]
-        if let reasonId { body["reasonId"] = .num(reasonId) }
-        if let message { body["message"] = .string(message) }
+        guard let reasonId else { throw APIError.badResponse }
+        let body: [String: JSON] = ["entity_id": .num(target), "reason": .num(reasonId), "message": .string(message ?? "")]
         return try await postOK("report/\(kind)", body: .object(body))
     }
 }

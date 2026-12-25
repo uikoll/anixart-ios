@@ -654,7 +654,7 @@ struct ReleasePickerSheet: View {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 guard !Task.isCancelled else { return }
                 do {
-                    let r = try await APIClient.shared.searchReleases(page: 1, query: q)
+                    let r = try await APIClient.shared.searchReleases(page: 0, query: q)
                     if !Task.isCancelled { results = r.items; searching = false }
                 } catch {
                     if !Task.isCancelled { results = []; searching = false }

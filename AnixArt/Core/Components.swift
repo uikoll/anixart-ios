@@ -8,7 +8,10 @@ final class ImageCache {
     static let shared = ImageCache()
     private let memory = NSCache<NSString, UIImage>()
     private let session: URLSession
-    private let lock = NSLock()
+    var bytes: Int {
+        guard let cache = session.configuration.urlCache else { return 0 }
+        return cache.currentMemoryUsage + cache.currentDiskUsage
+    }
 
     private init() {
         memory.countLimit = 400
@@ -34,7 +37,7 @@ final class ImageCache {
         do {
             let (data, _) = try await session.data(for: req)
             guard let img = UIImage(data: data) else { return nil }
-            let cost = Int(data.count)
+            let cost = img.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
             memory.setObject(img, forKey: urlString as NSString, cost: cost)
             return img
         } catch {
@@ -44,6 +47,7 @@ final class ImageCache {
 
     func clear() {
         memory.removeAllObjects()
+        session.configuration.urlCache?.removeAllCachedResponses()
     }
 }
 

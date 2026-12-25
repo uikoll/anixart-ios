@@ -27,6 +27,7 @@ enum APIError: LocalizedError {
 final class APIClient {
     static let shared = APIClient()
 
+    private let lock = NSLock()
     private var baseURLs = [
         "https://api-s.anixsekai.com/",
         "https://api.anixsekai.com/",
@@ -35,24 +36,42 @@ final class APIClient {
     private var activeBaseIndex = 0
 
     func setBaseURLs(_ urls: [String]) {
-        let list = urls.filter { !$0.isEmpty }
+        let list = urls.filter {
+            guard let u = URL(string: $0), let host = u.host else { return false }
+            return u.scheme == "https" && host.hasSuffix(".anixsekai.com") && u.user == nil &&
+                u.password == nil && u.query == nil && u.fragment == nil && u.path == "/"
+        }
         guard !list.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
         baseURLs = list
         activeBaseIndex = 0
     }
 
     private let session: URLSession
-    private var base: String { baseURLs[activeBaseIndex] }
+    private var base: String { lock.withLock { baseURLs[activeBaseIndex] } }
+    private func nextBase(for url: URL) -> String? {
+        lock.withLock {
+            guard baseURLs.count > 1 else { return nil }
+            if url.host == URL(string: baseURLs[activeBaseIndex])?.host {
+                activeBaseIndex = (activeBaseIndex + 1) % baseURLs.count
+            }
+            return baseURLs[activeBaseIndex]
+        }
+    }
 
-    var token: String = ""
+    private var currentToken = ""
+    var token: String {
+        get { lock.withLock { currentToken } }
+        set { lock.withLock { currentToken = newValue } }
+    }
     var userAgent = "AnixartApp/11.2-26122510 (iOS 18.0; iPhone)"
 
     private init() {
-        let cfg = URLSessionConfiguration.default
+        let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 25
         cfg.timeoutIntervalForResource = 60
         cfg.httpAdditionalHeaders = ["Accept": "application/json"]
-        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 160 * 1024 * 1024)
+        cfg.urlCache = nil
         cfg.requestCachePolicy = .useProtocolCachePolicy
         session = URLSession(configuration: cfg)
     }
@@ -77,37 +96,46 @@ final class APIClient {
     private func execute(_ request: URLRequest, attempt: Int = 0) async throws -> JSON {
         do {
             let (data, response) = try await session.data(for: request)
+            let parsed = data.isEmpty ? JSON.object([:]) : try? JSON.parse(data)
+            let httpCode = (response as? HTTPURLResponse)?.statusCode
+            if httpCode == 401 || parsed?.int("code") == 401 {
+                let sent = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                    .queryItems?.first(where: { $0.name == "token" })?.value
+                if let sent, !sent.isEmpty {
+                    await MainActor.run {
+                        if Session.shared.token == sent { Session.shared.handleError(APIError.unauthorized) }
+                    }
+                }
+                throw APIError.unauthorized
+            }
+            if httpCode == 429 { throw APIError.server(code: 429, message: "Слишком много запросов. Повторите через минуту.") }
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 // Some errors still carry a JSON body with a code
-                if let json = try? JSON.parse(data), json["code"].intValue != nil {
+                if let json = parsed, json["code"].intValue != nil {
                     let code = json["code"].intValue ?? http.statusCode
                     if code == 401 { throw APIError.unauthorized }
                     throw APIError.server(code: code, message: json.optStr("message"))
                 }
                 throw APIError.server(code: http.statusCode, message: nil)
             }
-            guard !data.isEmpty else { return .object([:]) }
-            return try JSON.parse(data)
+            guard let parsed else { throw APIError.badResponse }
+            return parsed
         } catch let e as APIError {
             throw e
         } catch is DecodingError {
             throw APIError.badResponse
         } catch {
-            // Switch mirror once on transport failure
-            if attempt == 0, baseURLs.count > 1, (error as NSError).domain == NSURLErrorDomain {
-                let next = (activeBaseIndex + 1) % baseURLs.count
-                activeBaseIndex = next
-                if let url = request.url, let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                    var path = comps.path
-                    if path.hasPrefix("/") { path.removeFirst() }
-                    let oldBase = baseURLs[(next - 1 + baseURLs.count) % baseURLs.count]
-                    _ = oldBase
-                    var newReq = request
-                    var newComps = URLComponents(string: base + path)!
-                    newComps.queryItems = comps.queryItems
-                    newReq.url = newComps.url
-                    return try await execute(newReq, attempt: attempt + 1)
-                }
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            // Only replay safe reads. Several API mutations use GET.
+            if attempt == 0, request.httpMethod == "GET", let url = request.url,
+               !url.pathComponents.contains(where: { ["add", "delete", "edit", "remove", "vote", "verify", "mute", "unmute", "subscribe", "unsubscribe", "cancel", "send", "read"].contains($0) }),
+               (error as NSError).domain == NSURLErrorDomain,
+               let mirror = nextBase(for: url),
+               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                components.host = URL(string: mirror)?.host
+                var retry = request
+                retry.url = components.url
+                return try await execute(retry, attempt: 1)
             }
             throw APIError.network(error.localizedDescription)
         }

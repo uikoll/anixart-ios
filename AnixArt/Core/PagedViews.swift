@@ -24,9 +24,7 @@ struct PagedReleasesView: View {
                 ReleaseGrid(releases: feed.items)
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
-                LoadingMoreRow(isLoading: feed.isLoadingMore)
-                Color.clear.frame(height: 1)
-                    .onAppear { Task { await feed.loadMore() } }
+                PageFooter(feed: feed)
             }
         }
         .refreshable { await feed.reload() }
@@ -60,8 +58,7 @@ struct PagedCollectionsView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
-                LoadingMoreRow(isLoading: feed.isLoadingMore)
-                Color.clear.frame(height: 1).onAppear { Task { await feed.loadMore() } }
+                PageFooter(feed: feed)
             }
         }
         .refreshable { await feed.reload() }
@@ -93,8 +90,7 @@ struct PagedProfilesView: View {
                         Divider().background(p.separator).padding(.leading, 72)
                     }
                 }
-                LoadingMoreRow(isLoading: feed.isLoadingMore)
-                Color.clear.frame(height: 1).onAppear { Task { await feed.loadMore() } }
+                PageFooter(feed: feed)
             }
         }
         .refreshable { await feed.reload() }
@@ -167,11 +163,24 @@ struct PagedCommentsList: View {
                         Divider().background(p.separator)
                     }
                 }
-                LoadingMoreRow(isLoading: feed.isLoadingMore)
-                Color.clear.frame(height: 1).onAppear { Task { await feed.loadMore() } }
+                PageFooter(feed: feed)
             }
         }
         .refreshable { await feed.reload() }
         .task { await feed.loadFirstIfNeeded() }
+    }
+}
+
+struct PageFooter<Item: Hashable & Identifiable>: View {
+    @ObservedObject var feed: PagedFeed<Item>
+
+    var body: some View {
+        if let error = feed.error {
+            ErrorRetryView(message: error) { Task { await feed.loadMore() } }
+        } else if feed.hasMore {
+            LoadingMoreRow(isLoading: feed.isLoadingMore)
+                .id(feed.items.count)
+                .onAppear { Task { await feed.loadMore() } }
+        }
     }
 }

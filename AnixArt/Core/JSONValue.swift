@@ -65,10 +65,10 @@ enum JSON: Codable, Hashable {
 
     var intValue: Int? {
         switch self {
-        case .number(let n): return Int(n)
+        case .number(let n): return Int(exactly: n.rounded(.towardZero))
         case .string(let s):
             if let i = Int(s) { return i }
-            if let d = Double(s) { return Int(d) }
+            if let d = Double(s) { return Int(exactly: d.rounded(.towardZero)) }
             return nil
         case .bool(let b): return b ? 1 : 0
         default: return nil

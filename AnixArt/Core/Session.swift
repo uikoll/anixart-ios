@@ -233,6 +233,9 @@ final class Session: ObservableObject {
         Prefs.token = ""
         Prefs.profileId = 0
         Prefs.cachedMe = nil
+        for key in ["last_release_id", "last_release_title", "last_episode_name"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     func requireAuth(reason: String? = nil) -> Bool {
@@ -272,17 +275,12 @@ final class Session: ObservableObject {
 
     func refreshMe() async {
         guard isAuthorized else { return }
-        do {
-            let j = try await APIClient.shared.myProfileInfo()
-            updateMe(j)
-        } catch {
-            if case APIError.unauthorized = error { signOut() }
-        }
+        await refreshFullProfile()
     }
 
     func refreshFullProfile() async {
         guard isAuthorized, profileId != 0 else { return }
-        if let (p, _) = try? await APIClient.shared.profile(id: profileId) {
+        if let (p, _) = try? await APIClient.shared.profile(id: profileId), p.id == profileId, isAuthorized {
             me = p
             Prefs.cachedMe = p.raw
         }
@@ -290,7 +288,8 @@ final class Session: ObservableObject {
 
     func refreshUnread() async {
         guard isAuthorized else { return }
-        if let c = try? await APIClient.shared.notificationsCount() {
+        let expected = profileId
+        if let c = try? await APIClient.shared.notificationsCount(), expected == profileId {
             unreadCount = c
         }
     }
@@ -300,6 +299,7 @@ final class Session: ObservableObject {
     func signIn(login: String, password: String) async throws {
         let j = try await APIClient.shared.signIn(login: login, password: password)
         let tok = j["profileToken"].str("token")
+        guard !tok.isEmpty, j["profile"].int("id") > 0 else { throw APIError.badResponse }
         saveAuth(profileJSON: j["profile"], token: tok)
         await refreshMe()
         await refreshUnread()
@@ -308,6 +308,7 @@ final class Session: ObservableObject {
     func verifyRegistration(login: String, email: String, password: String, code: String, hash: String = "") async throws {
         let j = try await APIClient.shared.verifyRegistration(login: login, email: email, password: password, code: code, hash: hash)
         let tok = j["profileToken"].str("token")
+        guard !tok.isEmpty, j["profile"].int("id") > 0 else { throw APIError.badResponse }
         saveAuth(profileJSON: j["profile"], token: tok)
         await refreshMe()
     }
@@ -315,6 +316,7 @@ final class Session: ObservableObject {
     func restoreVerify(data: String, password: String, hash: String, code: String) async throws {
         let j = try await APIClient.shared.restoreVerify(data: data, password: password, hash: hash, code: code)
         let tok = j["profileToken"].str("token")
+        guard !tok.isEmpty, j["profile"].int("id") > 0 else { throw APIError.badResponse }
         saveAuth(profileJSON: j["profile"], token: tok)
         await refreshMe()
     }

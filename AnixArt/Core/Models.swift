@@ -126,7 +126,7 @@ struct Release: Identifiable, Hashable {
         note = j.optStr("note")
         categoryId = j["category"].int("id")
         categoryName = j["category"].str("name")
-        statusId = j["status"].int("id")
+        statusId = j["status"].int("id", j.int("status_id"))
         statusName = j["status"].str("name")
         grade = j.dbl("grade")
         rating = j.int("rating")
@@ -602,7 +602,7 @@ struct ArticleBlock: Identifiable, Hashable {
 
     init(_ j: JSON) {
         id = j.str("id")
-        type = j.str("type")
+        type = j.str("type", j.str("name"))
         let data = j["data"]
         var t = data.str("text")
         if t.isEmpty { t = data.str("content") }
@@ -623,7 +623,7 @@ struct ArticleBlock: Identifiable, Hashable {
         if u.isEmpty { u = data.str("href") }
         url = u
         var img = data.str("image")
-        if img.isEmpty { img = data.str("url") }
+        if img.isEmpty, type == "media" || type == "image" { img = data["items"][0].str("url", data.str("url")) }
         if img.isEmpty, let arr = data["images"].arrayValue, let first = arr.first {
             img = first.stringValue ?? first.optStr("url") ?? first.optStr("image") ?? ""
         }
@@ -672,7 +672,9 @@ struct Article: Identifiable, Hashable {
         id = j.int("id")
         channel = j["channel"].objectValue != nil ? Channel(j["channel"]) : nil
         author = j["author"].objectValue != nil ? ProfileCompact(j["author"]) : nil
-        blocks = j["payload"].arr("blocks").map { ArticleBlock($0) }
+        let payload = j["payload"]
+        let decoded = payload.stringValue.flatMap { try? JSON.parse(Data($0.utf8)) } ?? payload
+        blocks = decoded.arr("blocks").map { ArticleBlock($0) }
         vote = j.int("vote")
         voteCount = j.int("vote_count")
         commentCount = j.int("comment_count")
