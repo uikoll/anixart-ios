@@ -85,7 +85,7 @@ struct AuthView: View {
         }
     }
 
-    private func header: some View {
+    private var header: some View {
         VStack(spacing: 8) {
             Image(systemName: "cat.fill")
                 .font(.system(size: 44))
