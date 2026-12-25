@@ -509,7 +509,10 @@ struct AuthView: View {
                 if code != 0 {
                     switch code {
                     case 2: errorText = "Аккаунт не найден."
-                    case 3: errorText = "Срок действия кода истёк. Запросите новый код."
+                    case 3:
+                        // INVALID_HASH: this verification is stale; return to the data form to start over.
+                        resetRestore()
+                        errorText = "Проверка устарела. Запросите код заново."
                     case 4: errorText = "Не удалось отправить код. Попробуйте позже."
                     default: errorText = errorMessage(APIError.server(code: code, message: nil))
                     }

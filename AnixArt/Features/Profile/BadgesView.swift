@@ -232,9 +232,8 @@ struct BadgesView: View {
         do {
             let j = try await APIClient.shared.profileBadgeSection(profileId: profileId, categoryId: requested, page: nextPage)
             let items = j.arr("content").map { Badge($0) }
-            let last = j.int("total_page_count")
-            let cur = j.int("current_page")
-            let more = items.count >= 25 || (last > 0 && cur < last)
+            // Page size is 25; total_page_count is a page count, not a last index (a 3-item section reports 1).
+            let more = items.count >= 25
             await MainActor.run {
                 // Drop stale responses if the user switched to another section while this one loaded.
                 guard token == sectionToken, selectedSection == requested else { return }

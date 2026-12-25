@@ -155,7 +155,11 @@ private struct PostComposer: View {
                 Button("Сбросить черновик", role: .destructive) { confirmReset = true }
                     .disabled(busy)
                     .alert("Вернуть исходное содержимое?", isPresented: $confirmReset) {
-                        Button("Сбросить", role: .destructive) { resetDraft() }
+                        Button("Сбросить", role: .destructive) {
+                            resetDraft()
+                            baseline = draft
+                            UserDefaults.standard.removeObject(forKey: key)
+                        }
                         Button("Отмена", role: .cancel) {}
                     }
             }
@@ -189,8 +193,11 @@ private struct PostComposer: View {
         }
         .onChange(of: draft) { value in
             // Only user edits differ from the untouched baseline; opening the editor must not create a draft.
-            if initialized && !success && !draftConflict, value != baseline {
+            guard initialized && !success && !draftConflict else { return }
+            if value != baseline {
                 UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
             }
         }
         .alert("На сервере запись изменилась", isPresented: $draftConflict) {

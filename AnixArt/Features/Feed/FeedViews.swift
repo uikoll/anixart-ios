@@ -957,6 +957,7 @@ struct ChannelArticlesFeed: View {
                 } else if feed.items.isEmpty && feed.loadedOnce {
                     EmptyStateView(icon: "doc.text", title: "Записей пока нет", message: "Канал ещё не публиковал записи").frame(minHeight: 220)
                 }
+                PageFooter(feed: feed)
             }
         }
         .padding(.horizontal, 12)

@@ -267,13 +267,9 @@ struct HealthView: View {
         if item.appealType == "NOT_AVAILABLE" { return false }
         if item.appealSubmit > 0 || !item.appealProcessMessage.isEmpty { return false }
         let st = item.appealStatus.uppercased()
-        if st.isEmpty || st == "NOT_SUBMITTED" {
-            return !(item.appealExpires > 0 && item.appealExpires < Int(Date().timeIntervalSince1970))
-        }
-        if st.contains("REJECT") || st.contains("DECLIN") {
-            return !(item.appealExpires > 0 && item.appealExpires < Int(Date().timeIntervalSince1970))
-        }
-        return false
+        // Only a fresh enforcement that was never appealed can be appealed again; rejected ones open details only.
+        guard st.isEmpty || st == "NOT_SUBMITTED" else { return false }
+        return !(item.appealExpires > 0 && item.appealExpires < Int(Date().timeIntervalSince1970))
     }
 
     private func load() async {

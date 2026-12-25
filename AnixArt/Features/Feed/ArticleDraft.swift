@@ -46,8 +46,8 @@ struct PostBlock: Identifiable, Codable, Hashable {
         let resolvedId = block.id.isEmpty ? String(UUID().uuidString.prefix(10)) : block.id
         id = resolvedId
         type = block.type
-        // Server blocks always carry an id; keep the synthesized one for legacy payloads.
-        if block.raw["id"].stringValue == nil {
+        // Server blocks always carry an id; keep the synthesized one for legacy payloads (missing or empty id).
+        if block.id.isEmpty {
             var obj = block.raw.objectValue ?? [:]
             obj["id"] = .string(resolvedId)
             original = .object(obj)

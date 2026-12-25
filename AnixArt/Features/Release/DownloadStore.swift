@@ -65,7 +65,11 @@ struct DownloadedEpisode: Codable, Identifiable {
         poster = try c.decodeIfPresent(String.self, forKey: .poster) ?? ""
         quality = try c.decodeIfPresent(String.self, forKey: .quality) ?? ""
         hls = try c.decodeIfPresent(Bool.self, forKey: .hls) ?? false
-        status = try c.decodeIfPresent(Status.self, forKey: .status) ?? .queued
+        if let rawStatus = try? c.decode(String.self, forKey: .status) {
+            status = Status(rawValue: rawStatus) ?? .failed
+        } else {
+            status = .queued
+        }
         transfer = try c.decodeIfPresent(String.self, forKey: .transfer)
         relativePath = try c.decodeIfPresent(String.self, forKey: .relativePath)
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
@@ -195,7 +199,10 @@ final class DownloadStore: NSObject, ObservableObject {
         // queue right after the sessions are created. Give them a beat before reconciling, otherwise
         // a finished task that is missing from allTasks looks orphaned and gets cancelled and re-queued.
         if !loadFailed { try? await Task.sleep(nanoseconds: 700_000_000) }
-        guard !loadFailed else {
+        if loadFailed {
+            // The corrupt index has already been moved to index.corrupt.json; start a fresh list so new
+            // downloads persist again instead of living only in memory for the rest of the session.
+            loadFailed = false
             restored = true
             schedule()
             return
