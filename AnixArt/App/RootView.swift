@@ -9,7 +9,7 @@ struct RootView: View {
         ThemedShell()
             .preferredColorScheme(preferred)
             .environmentObject(session)
-            .onAppear { session.bootstrap() }
+            .onAppear { session.bootstrap(); _ = DownloadStore.shared }
             .sheet(isPresented: $session.authPresented) {
                 AuthSheetHost().environmentObject(session)
             }
@@ -87,33 +87,35 @@ struct MainShell: View {
     @State private var tab: AppTab = .home
     @State private var showSearch = false
 
+    @State private var path: [Route] = []
+
+    private func consumeLink() {
+        guard let route = session.pendingDeepLink else { return }
+        showSearch = false
+        session.pendingDeepLink = nil
+        path = [route]
+    }
+
     var body: some View {
-        ZStack(alignment: .bottom) {
+        NavigationStack(path: $path) {
             Group {
                 switch tab {
-                case .home:
-                    NavigationStack { HomeView().withAppRoutes() }
-                case .discover:
-                    NavigationStack { DiscoverView().withAppRoutes() }
-                case .bookmarks:
-                    NavigationStack { BookmarksView().withAppRoutes() }
-                case .feed:
-                    NavigationStack { FeedView().withAppRoutes() }
+                case .home: HomeView()
+                case .discover: DiscoverView()
+                case .bookmarks: BookmarksView()
+                case .feed: FeedView()
                 }
             }
-            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 76) }
-
-            FloatingTabBar(tab: $tab) {
-                showSearch = true
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                FloatingTabBar(tab: $tab) { showSearch = true }
             }
+            .withAppRoutes()
         }
+        .onAppear { consumeLink() }
+        .onChange(of: session.pendingDeepLink) { _ in consumeLink() }
         .background(p.bg.ignoresSafeArea())
         .fullScreenCover(isPresented: $showSearch) {
-            NavigationStack {
-                SearchView()
-                    .withAppRoutes()
-            }
-            .environmentObject(session)
+            NavigationStack { SearchView().withAppRoutes() }.environmentObject(session)
         }
     }
 }
@@ -176,19 +178,23 @@ struct FloatingTabBar: View {
 }
 
 struct MainHeader: View {
+    @AppStorage("continue_watching_enabled") private var showContinue = true
+    @AppStorage("last_release_id") private var lastId = 0
+    @AppStorage("last_release_title") private var lastTitle = ""
+    @AppStorage("last_episode_name") private var episode = ""
     @EnvironmentObject private var session: Session
     @Environment(\.palette) private var p
 
     var body: some View {
+        VStack(spacing: 0) {
         HStack(spacing: 0) {
             HStack(spacing: 5) {
-                Image(systemName: "cat.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(p.brandPink)
+                Image(p.isDark ? "MarkDark" : "MarkLight")
+                    .resizable().scaledToFit().frame(width: 26, height: 26).accessibilityHidden(true)
                 Text("anixart")
                     .font(.system(size: 22, weight: .heavy, design: .rounded))
                     .foregroundColor(p.brandPink)
-                    .kerning(-0.5)
+                    .kerning(-0.5).lineLimit(1).minimumScaleFactor(0.65)
             }
             Spacer(minLength: 8)
             NavigationLink(value: Route.notifications) {
@@ -207,6 +213,21 @@ struct MainHeader: View {
         .padding(.leading, 16)
         .padding(.trailing, 8)
         .frame(height: 52)
+        if showContinue, lastId > 0 {
+            NavigationLink(value: Route.release(lastId)) {
+                HStack(spacing: 10) {
+                    Image(systemName: "play.circle.fill").font(.title2).foregroundColor(p.accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Продолжить просмотр").font(.caption).foregroundColor(p.textSecondary)
+                        Text([lastTitle, episode].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.subheadline.weight(.medium)).lineLimit(1).foregroundColor(p.textPrimary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundColor(p.textSecondary)
+                }.padding(10).background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 8)
+        }
+        }
     }
 
     private var bellLabel: some View {

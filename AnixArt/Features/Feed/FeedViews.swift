@@ -1,6 +1,10 @@
 // language: Swift 5.9, file: FeedViews.swift, target: iOS 16+
 import SwiftUI
 
+extension Notification.Name {
+    static let feedContentChanged = Notification.Name("feed.contentChanged")
+}
+
 // MARK: - Article card
 
 struct ArticleCard: View {
@@ -75,19 +79,24 @@ struct ArticleCard: View {
                 Text("Запись удалена").font(.system(size: 13)).italic().foregroundColor(p.textTertiary)
             } else {
                 if !article.titleText.isEmpty {
-                    Text(article.titleText)
+                    Text(article.titleText.articleText)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(p.textPrimary)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
                 }
-                let bodyText = article.plainText
-                if !bodyText.isEmpty && bodyText != article.titleText {
-                    Text(Self.stripTitle(bodyText, title: article.titleText))
+                let bodyText = article.plainText.articleText
+                if !bodyText.isEmpty && bodyText != article.titleText.articleText {
+                    Text(Self.stripTitle(bodyText, title: article.titleText.articleText))
                         .font(.system(size: 13))
                         .foregroundColor(p.textSecondary)
                         .lineLimit(article.previewImage.isEmpty ? 8 : 3)
                         .multilineTextAlignment(.leading)
+                }
+                if article.repostArticleRaw.int("id") != 0 {
+                    let source = Article(article.repostArticleRaw)
+                    Label(source.titleText.isEmpty ? "Репост" : source.titleText.articleText, systemImage: "arrow.2.squarepath")
+                        .font(.subheadline).lineLimit(3).foregroundColor(p.textSecondary)
                 }
                 if !article.previewImage.isEmpty {
                     RemoteImage(url: article.previewImage)
@@ -181,6 +190,9 @@ struct PagedArticlesView: View {
         }
         .refreshable { await feed.reload() }
         .task { await feed.loadFirstIfNeeded() }
+        .onReceive(NotificationCenter.default.publisher(for: .feedContentChanged)) { _ in
+            Task { await feed.reload() }
+        }
     }
 }
 
@@ -203,7 +215,8 @@ struct FeedView: View {
     @Environment(\.palette) private var p
     @State private var tab: FeedTab = .my
     @State private var date = 0
-    @State private var token = UUID()
+    @State private var createPost = false
+    @State private var createChannel = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -224,6 +237,20 @@ struct FeedView: View {
                         }
                     }
                     .padding(.horizontal, 12)
+                }
+                if session.isAuthorized {
+                    NavigationLink(value: Route.feedDetail(.search)) {
+                        Image(systemName: "magnifyingglass").frame(width: 34, height: 40)
+                    }.accessibilityLabel("Поиск по ленте")
+                    Menu {
+                        Button { createPost = true } label: { Label("Написать", systemImage: "square.and.pencil") }
+                        Button { createChannel = true } label: { Label("Создать канал", systemImage: "plus") }
+                        Divider()
+                        NavigationLink(value: Route.feedDetail(.muted)) { Label("Скрытые каналы", systemImage: "eye.slash") }
+                        NavigationLink(value: Route.feedDetail(.silent)) { Label("Без уведомлений", systemImage: "bell.slash") }
+                    } label: { Image(systemName: "plus.circle.fill").font(.title2).frame(width: 38, height: 40) }
+                    .accessibilityLabel("Создать и настроить")
+                    .padding(.trailing, 6)
                 }
                 if tab == .my {
                     Menu {
@@ -251,6 +278,14 @@ struct FeedView: View {
         }
         .background(p.bg.ignoresSafeArea())
         .navigationBarHidden(true)
+        .sheet(isPresented: $createPost) {
+            ArticleEditor(source: nil) { NotificationCenter.default.post(name: .feedContentChanged, object: nil) }
+        }
+        .sheet(isPresented: $createChannel, onDismiss: {
+            NotificationCenter.default.post(name: .feedContentChanged, object: nil)
+        }) {
+            ChannelEditor { channel in if channel != nil { tab = .managed } }
+        }
     }
 
     private var dateTitle: String {
@@ -269,10 +304,10 @@ struct FeedView: View {
         if !session.isAuthorized {
             NeedAuthPane(title: "Лента", message: "Войдите, чтобы читать записи каналов и блогов, на которые вы подписаны.")
         } else if tab == .managed {
-            ChannelsBrowseView(initialTab: 1)
+            ChannelsBrowseView(initialTab: 1).id(session.profileId)
         } else {
             FeedArticlesPane(tab: tab, date: date)
-                .id("\(tab.rawValue)-\(date)-\(token.uuidString)")
+                .id("\(tab.rawValue)-\(date)-\(session.profileId)")
         }
     }
 }
@@ -303,19 +338,17 @@ struct FeedArticlesPane: View {
 
 struct ArticleView: View {
     let articleId: Int
-    @State private var initial: Article?
     @State private var article: Article?
     @State private var loading = true
     @State private var error: String?
-    @State private var externalURL: URL?
+    @Environment(\.dismiss) private var dismiss
+    @State private var edit = false
+    @State private var repost = false
+    @State private var confirmDelete = false
+    @State private var saving = false
     @State private var likeBusy = false
     @EnvironmentObject private var session: Session
     @Environment(\.palette) private var p
-
-    struct URLBox: Identifiable {
-        let url: URL
-        var id: String { url.absoluteString }
-    }
 
     init(articleId: Int, initial: Article? = nil) {
         self.articleId = articleId
@@ -335,10 +368,77 @@ struct ArticleView: View {
         .background(p.bg.ignoresSafeArea())
         .navigationTitle(article?.channel?.title ?? (article?.author?.login ?? "Запись"))
         .navigationBarTitleDisplayMode(.inline)
-        .task { if article == nil || article?.blocks.isEmpty == true { await load() } }
-        .sheet(item: Binding(get: { externalURL.map { URLBox(url: $0) } }, set: { externalURL = $0?.url })) { box in
-            WebSheet(url: box.url)
+        .task { await load() }
+        .refreshable { await load() }
+        .toolbar {
+            if let article, !article.isDeleted {
+                ToolbarItem(placement: .navigationBarTrailing) { articleMenu(article) }
+            }
         }
+        .sheet(isPresented: $edit) {
+            if let article, let channel = article.channel {
+                ArticleEditor(source: channel, article: article) { changed() }
+            }
+        }
+        .sheet(isPresented: $repost) {
+            if let article {
+                ArticleEditor(source: nil, repost: article) { changed() }
+            }
+        }
+        .alert("Удалить запись?", isPresented: $confirmDelete) {
+            Button("Удалить", role: .destructive) {
+                Task { await update(deleting: true) { try await APIClient.shared.postOK("article/delete/\(articleId)") } }
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+
+    private func articleMenu(_ a: Article) -> some View {
+        Menu {
+            if let url = URL(string: "https://anixart.tv/article/\(a.id)") {
+                ShareLink(item: url) { Label("Поделиться", systemImage: "square.and.arrow.up") }
+            }
+            NavigationLink(value: Route.feedDetail(.votes(a.id))) { Label("Оценки", systemImage: "hand.thumbsup") }
+            if session.isAuthorized {
+                Button { repost = true } label: { Label("Сделать репост", systemImage: "arrow.2.squarepath") }
+                if a.repostCount > 0 {
+                    NavigationLink(value: Route.feedDetail(.reposts(a.id))) { Label("Репосты", systemImage: "list.bullet") }
+                }
+                Button {
+                    Task { await update { try await APIClient.shared.articleMute(id: a.id, muted: !a.isMuted) } }
+                } label: { Label(a.isMuted ? "Показывать в ленте" : "Скрыть из ленты", systemImage: a.isMuted ? "eye" : "eye.slash") }
+                NavigationLink(value: Route.report("article", a.id)) { Label("Пожаловаться", systemImage: "flag") }
+                if let ch = a.channel, ch.canPublish {
+                    Divider()
+                    if a.raw["payload"].int("block_count") <= a.blocks.count {
+                        Button { edit = true } label: { Label("Изменить", systemImage: "pencil") }
+                    }
+                    Button {
+                        Task { await update { try await APIClient.shared.getOK("article/edit/pinned/\(a.id)", query: ["is_pinned": String(!a.isPinned)]) } }
+                    } label: { Label(a.isPinned ? "Открепить" : "Закрепить", systemImage: "pin") }
+                    Button(role: .destructive) { confirmDelete = true } label: { Label("Удалить", systemImage: "trash") }
+                }
+            }
+        } label: { Image(systemName: "ellipsis.circle") }
+        .disabled(saving)
+    }
+
+    private func changed() {
+        NotificationCenter.default.post(name: .feedContentChanged, object: nil)
+        Task { await load() }
+    }
+
+    @MainActor private func update(deleting: Bool = false, action: () async throws -> JSON) async {
+        guard !saving, session.isAuthorized else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            _ = try await action()
+            if deleting {
+                NotificationCenter.default.post(name: .feedContentChanged, object: nil)
+                dismiss()
+            } else { changed() }
+        } catch { session.handleError(error) }
     }
 
     private func content(_ a: Article) -> some View {
@@ -377,19 +477,22 @@ struct ArticleView: View {
             if a.isDeleted {
                 EmptyStateView(icon: "trash", title: "Запись удалена", message: "Возможно, она больше недоступна")
             } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(a.blocks.enumerated()), id: \.offset) { _, b in
-                        blockView(b, isFirst: b.id == a.blocks.first?.id)
-                    }
+                ArticleBody(blocks: a.blocks).padding(.horizontal, 16)
+                if a.repostArticleRaw.int("id") > 0 {
+                    let original = Article(a.repostArticleRaw)
+                    NavigationLink(value: Route.article(original.id)) {
+                        Label(original.titleText.isEmpty ? "Открыть оригинал" : original.titleText.articleText, systemImage: "arrow.2.squarepath")
+                            .lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12).background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 12))
+                    }.padding(.horizontal, 16)
                 }
-                .padding(.horizontal, 16)
             }
 
             Divider().background(p.separator).padding(.horizontal, 16)
 
             HStack(spacing: 16) {
                 Button {
-                    like(a)
+                    like(a, vote: 1)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: a.vote == 1 ? "hand.thumbsup.fill" : "hand.thumbsup")
@@ -399,6 +502,11 @@ struct ArticleView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(likeBusy)
+
+                Button { like(a, vote: 2) } label: {
+                    Image(systemName: a.vote == 2 ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .foregroundColor(a.vote == 2 ? p.danger : p.textSecondary)
+                }.disabled(likeBusy).accessibilityLabel("Не нравится")
 
                 NavigationLink(value: Route.comments(.article, a.id, "Комментарии")) {
                     HStack(spacing: 6) {
@@ -433,80 +541,13 @@ struct ArticleView: View {
         .padding(.vertical, 12)
     }
 
-    @ViewBuilder
-    private func blockView(_ b: ArticleBlock, isFirst: Bool) -> some View {
-        switch b.type {
-        case "header", "title":
-            Text(b.text)
-                .font(.system(size: isFirst ? 21 : 18, weight: .bold))
-                .foregroundColor(p.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-        case "paragraph":
-            if !b.text.isEmpty {
-                Text(b.text)
-                    .font(.system(size: 15))
-                    .foregroundColor(p.textPrimary)
-                    .lineSpacing(4)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        case "quote":
-            HStack(alignment: .top, spacing: 10) {
-                Rectangle().fill(p.accent).frame(width: 3)
-                Text(b.text).font(.system(size: 15)).italic().foregroundColor(p.textSecondary).fixedSize(horizontal: false, vertical: true)
-            }
-        case "delimiter":
-            HStack(spacing: 8) {
-                Rectangle().fill(p.separator).frame(height: 1)
-                Image(systemName: "circle.fill").font(.system(size: 5)).foregroundColor(p.textTertiary)
-                Rectangle().fill(p.separator).frame(height: 1)
-            }
-        case "list":
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(b.items.enumerated()), id: \.offset) { idx, item in
-                    HStack(alignment: .top, spacing: 8) {
-                        Text("\(idx + 1).").font(.system(size: 14, weight: .semibold)).foregroundColor(p.textSecondary)
-                        Text(item).font(.system(size: 15)).foregroundColor(p.textPrimary).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        case "media":
-            if !b.image.isEmpty {
-                let src = b.image.lowercased().hasPrefix("http") ? b.image : "https://s.anixmirai.com/\(b.image)"
-                RemoteImage(url: src)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-        case "embed":
-            if let url = URL(string: b.url) {
-                Button {
-                    externalURL = url
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "play.rectangle.fill").foregroundColor(p.accent)
-                        Text(b.url).font(.system(size: 13, weight: .medium)).foregroundColor(p.accent).lineLimit(1)
-                        Spacer()
-                        Image(systemName: "arrow.up.right").font(.system(size: 11)).foregroundColor(p.textTertiary)
-                    }
-                    .padding(12)
-                    .background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-        default:
-            if !b.text.isEmpty {
-                Text(b.text).font(.system(size: 14)).foregroundColor(p.textPrimary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private func like(_ a: Article) {
+    private func like(_ a: Article, vote: Int) {
         guard !likeBusy else { return }
         guard session.requireAuth(reason: "Войдите, чтобы оценивать записи") else { return }
         likeBusy = true
         Task {
             do {
-                _ = try await APIClient.shared.articleVote(id: a.id, vote: 1)
+                _ = try await APIClient.shared.articleVote(id: a.id, vote: vote)
                 await load()
             } catch { session.handleError(error) }
             likeBusy = false
@@ -525,17 +566,121 @@ struct ArticleView: View {
         } catch {
             await MainActor.run {
                 loading = false
-                self.error = errorMessage(error)
+                if case APIError.server(code: 2, message: _) = error {
+                    self.article = nil
+                    self.error = "Запись удалена или недоступна"
+                } else { self.error = errorMessage(error) }
             }
         }
     }
+}
+
+struct ArticleBody: View {
+    let blocks: [ArticleBlock]
+    @Environment(\.palette) private var p
+    @State private var externalURL: URLBox?
+
+    struct URLBox: Identifiable {
+        let url: URL
+        var id: String { url.absoluteString }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                blockView(block, isFirst: index == 0)
+            }
+        }
+        .sheet(item: $externalURL) { box in WebSheet(url: box.url) }
+    }
+
+    @ViewBuilder
+    private func blockView(_ b: ArticleBlock, isFirst: Bool) -> some View {
+        switch b.type {
+        case "header", "title":
+            Text(b.text.articleText)
+                .font(.system(size: isFirst ? 21 : 18, weight: .bold))
+                .foregroundColor(p.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+        case "paragraph":
+            if !b.text.isEmpty {
+                Text(b.text.articleText)
+                    .font(.system(size: 15))
+                    .foregroundColor(p.textPrimary)
+                    .lineSpacing(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case "quote":
+            HStack(alignment: .top, spacing: 10) {
+                Rectangle().fill(p.accent).frame(width: 3)
+                Text(b.text.articleText).font(.system(size: 15)).italic().foregroundColor(p.textSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let caption = b.raw["data"].optStr("caption"), !caption.isEmpty {
+                Text(caption.articleText).font(.footnote).foregroundColor(p.textSecondary)
+            }
+        case "delimiter":
+            HStack(spacing: 8) {
+                Rectangle().fill(p.separator).frame(height: 1)
+                Image(systemName: "circle.fill").font(.system(size: 5)).foregroundColor(p.textTertiary)
+                Rectangle().fill(p.separator).frame(height: 1)
+            }
+        case "list":
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(b.items.enumerated()), id: \.offset) { idx, item in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(b.raw["data"].str("style") == "unordered" ? "•" : "\(idx + 1).").font(.system(size: 14, weight: .semibold)).foregroundColor(p.textSecondary)
+                        Text(item.articleText).font(.system(size: 15)).foregroundColor(p.textPrimary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        case "media":
+            let images = b.raw["data"].arr("items").compactMap { $0.optStr("url") }
+            ForEach(Array((images.isEmpty ? [b.image] : images).enumerated()), id: \.offset) { _, image in
+                if !image.isEmpty {
+                    let src = image.hasPrefix("http") ? image : "https://s.anixmirai.com/articles/\(image)"
+                    Button { if let url = URL(string: src), url.scheme == "https" { externalURL = URLBox(url: url) } } label: {
+                        RemoteImage(url: src).frame(maxWidth: .infinity).frame(height: 220)
+                            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }.buttonStyle(.plain)
+                }
+            }
+        case "embed":
+            if let url = URL(string: b.url), ["https", "http"].contains(url.scheme ?? "") {
+                Button {
+                    externalURL = URLBox(url: url)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.rectangle.fill").foregroundColor(p.accent)
+                        Text(b.url).font(.system(size: 13, weight: .medium)).foregroundColor(p.accent).lineLimit(1)
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.system(size: 11)).foregroundColor(p.textTertiary)
+                    }
+                    .padding(12)
+                    .background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        default:
+            if !b.text.isEmpty {
+                Text(b.text.articleText).font(.system(size: 14)).foregroundColor(p.textPrimary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+}
+
+extension Channel {
+    var canPublish: Bool { isAdminOrHigher || permission >= 1 || isCreator }
 }
 
 // MARK: - Channel screen
 
 struct ChannelView: View {
     let channelId: Int
-    @State private var initial: Channel?
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing = false
+    @State private var writing = false
+    @State private var deleted = false
     @State private var channel: Channel?
     @State private var loading = true
     @State private var error: String?
@@ -564,8 +709,63 @@ struct ChannelView: View {
         .background(p.bg.ignoresSafeArea())
         .navigationTitle(channel?.title ?? "Канал")
         .navigationBarTitleDisplayMode(.inline)
-        .task { if channel == nil { await load() } }
+        .task { if feed == nil { await load() } }
+        .onReceive(NotificationCenter.default.publisher(for: .feedContentChanged)) { _ in
+            Task { await load() }
+        }
+        .toolbar {
+            if let channel {
+                ToolbarItem(placement: .navigationBarTrailing) { channelMenu(channel) }
+            }
+        }
+        .sheet(isPresented: $editing, onDismiss: {
+            if deleted { dismiss() }
+            NotificationCenter.default.post(name: .feedContentChanged, object: nil)
+        }) {
+            ChannelEditor(channel: channel) { updated in
+                if let updated { self.channel = updated } else { deleted = true }
+            }
+        }
+        .sheet(isPresented: $writing) {
+            if let channel {
+                ArticleEditor(source: channel, suggestion: !channel.canPublish) {
+                    NotificationCenter.default.post(name: .feedContentChanged, object: nil)
+                }
+            }
+        }
         .sheet(item: $shareItem) { item in ShareSheet(items: item.items) }
+    }
+
+    private func channelMenu(_ channel: Channel) -> some View {
+        Menu {
+            NavigationLink(value: Route.feedDetail(.channelSearch(channel.id))) {
+                Label("Поиск по записям", systemImage: "magnifyingglass")
+            }
+            NavigationLink(value: Route.feedDetail(.subscribers(channel.id))) {
+                Label("Подписчики", systemImage: "person.2")
+            }
+            if session.isAuthorized {
+                if channel.canPublish {
+                    Button { editing = true } label: { Label("Настройки канала", systemImage: "gearshape") }
+                    NavigationLink(value: Route.feedDetail(.suggestions(channel.id))) {
+                        Label("Предложенные записи", systemImage: "tray")
+                    }
+                    NavigationLink(value: Route.feedDetail(.blocked(channel.id))) {
+                        Label("Блоклист", systemImage: "person.crop.circle.badge.xmark")
+                    }
+                    if channel.isCreator {
+                        NavigationLink(value: Route.feedDetail(.permissions(channel.id))) {
+                            Label("Администраторы", systemImage: "person.badge.key")
+                        }
+                    }
+                }
+                Button { Task { await toggleMute(channel) } } label: {
+                    Label(channel.isMuted ? "Показывать в ленте" : "Скрыть из ленты", systemImage: channel.isMuted ? "eye" : "eye.slash")
+                }
+                NavigationLink(value: Route.report("channel", channel.id)) { Label("Пожаловаться", systemImage: "flag") }
+            }
+        } label: { Image(systemName: "ellipsis.circle") }
+        .disabled(subscribeBusy)
     }
 
     private func content(_ ch: Channel) -> some View {
@@ -614,15 +814,17 @@ struct ChannelView: View {
 
                     if ch.isSubscribed {
                         Button {
-                            Task { await toggleMute(ch) }
+                            Task { await toggleNotifications(ch) }
                         } label: {
-                            Image(systemName: ch.isMuted ? "bell.slash" : "bell")
+                            Image(systemName: ch.raw.bool("is_notifications_enabled") ? "bell" : "bell.slash")
                                 .font(.system(size: 15, weight: .medium))
-                                .foregroundColor(ch.isMuted ? p.danger : p.textPrimary)
+                                .foregroundColor(ch.raw.bool("is_notifications_enabled") ? p.accent : p.textSecondary)
                                 .frame(width: 42, height: 42)
                                 .background(p.secondaryBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .disabled(subscribeBusy)
+                        .accessibilityLabel(ch.raw.bool("is_notifications_enabled") ? "Выключить уведомления" : "Включить уведомления")
                     }
 
                     Button {
@@ -636,6 +838,11 @@ struct ChannelView: View {
                     }
                     .buttonStyle(.plain)
                     Spacer()
+                }
+                if session.isAuthorized && (ch.canPublish || (ch.isSuggestionEnabled && !ch.isBlocked && !ch.isPermBlocked)) {
+                    Button { writing = true } label: {
+                        Label(ch.canPublish ? "Написать" : "Предложить запись", systemImage: "square.and.pencil")
+                    }.font(.subheadline.weight(.semibold))
                 }
             }
             .padding(.horizontal, 16)
@@ -662,7 +869,21 @@ struct ChannelView: View {
         subscribeBusy = false
     }
 
+    private func toggleNotifications(_ ch: Channel) async {
+        guard !subscribeBusy, session.isAuthorized else { return }
+        subscribeBusy = true
+        defer { subscribeBusy = false }
+        do {
+            let action = ch.raw.bool("is_notifications_enabled") ? "disable" : "enable"
+            _ = try await APIClient.shared.postOK("channel/notifications/\(action)/\(ch.id)")
+            await load()
+        } catch { session.handleError(error) }
+    }
+
     private func toggleMute(_ ch: Channel) async {
+        guard !subscribeBusy, session.isAuthorized else { return }
+        subscribeBusy = true
+        defer { subscribeBusy = false }
         do {
             _ = try await APIClient.shared.channelMute(id: ch.id, muted: !ch.isMuted)
             await load()
@@ -674,6 +895,7 @@ struct ChannelView: View {
         error = nil
         do {
             let ch = try await APIClient.shared.channel(id: channelId)
+            if let feed { await feed.reload() }
             await MainActor.run {
                 channel = ch
                 loading = false
@@ -686,7 +908,10 @@ struct ChannelView: View {
         } catch {
             await MainActor.run {
                 loading = false
-                self.error = errorMessage(error)
+                if case APIError.server(code: 2, message: _) = error {
+                    self.channel = nil
+                    self.error = "Канал не найден"
+                } else { self.error = errorMessage(error) }
             }
         }
     }
@@ -701,7 +926,9 @@ struct ChannelArticlesFeed: View {
                 ArticleCard(article: a) { Task { await feed.reload() } }
                     .onAppear { Task { await feed.loadMoreIfNeeded(current: a) } }
             }
-            if feed.items.isEmpty && feed.loadedOnce {
+            if let problem = feed.error, feed.items.isEmpty {
+                ErrorRetryView(message: problem) { Task { await feed.reload() } }
+            } else if feed.items.isEmpty && feed.loadedOnce {
                 EmptyStateView(icon: "doc.text", title: "Записей пока нет", message: "Канал ещё не публиковал записи").frame(minHeight: 220)
             }
             LoadingMoreRow(isLoading: feed.isLoadingMore)
@@ -714,8 +941,9 @@ struct ChannelArticlesFeed: View {
 // MARK: - Channels browse (subscriptions / managed / all)
 
 struct ChannelsBrowseView: View {
-    var initialTab: Int = 0
-    @State private var tab = 0
+    @State private var tab: Int
+
+    init(initialTab: Int = 0) { _tab = State(initialValue: initialTab) }
     @EnvironmentObject private var session: Session
     @Environment(\.palette) private var p
 
@@ -730,16 +958,15 @@ struct ChannelsBrowseView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
 
-            if tab == 0 && !session.isAuthorized {
+            if tab < 2 && !session.isAuthorized {
                 NeedAuthPane(title: "Подписки", message: "Войдите, чтобы видеть каналы, на которые вы подписаны.")
             } else {
-                ChannelFeedPane(tab: tab).id(tab)
+                ChannelFeedPane(tab: tab).id("\(tab)-\(session.profileId)")
             }
         }
         .background(p.bg.ignoresSafeArea())
         .navigationTitle("Каналы")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { tab = initialTab }
     }
 
     private func tabButton(_ title: String, _ idx: Int) -> some View {
@@ -828,6 +1055,9 @@ struct ChannelsBrowseView: View {
             }
             .refreshable { await feed.reload() }
             .task { await feed.loadFirstIfNeeded() }
+            .onReceive(NotificationCenter.default.publisher(for: .feedContentChanged)) { _ in
+                Task { await feed.reload() }
+            }
         }
 
         private func toggle(_ ch: Channel) async {

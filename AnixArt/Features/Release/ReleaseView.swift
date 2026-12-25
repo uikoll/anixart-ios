@@ -71,6 +71,15 @@ struct ReleaseView: View {
         .background(p.bg.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbar {
+            if session.isAuthorized {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        NavigationLink(value: Route.report("release", currentId)) { Label("Пожаловаться", systemImage: "flag") }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+            }
+        }
         .task(id: currentId) { await loadAll() }
         .fullScreenCover(item: $playerRequest) { req in
             PlayerView(request: req).environmentObject(session)
@@ -182,6 +191,7 @@ struct ReleaseView: View {
                     if !r.screenshots.isEmpty {
                         screenshotsSection(r)
                     }
+                    ReleaseMedia(release: r).id(r.id)
                     detailsSection(r)
                     ratingSection(r)
                     if !collections.isEmpty || session.isAuthorized {
@@ -263,8 +273,8 @@ struct ReleaseView: View {
     }
 
     private func resumePosition(_ r: Release) -> Int {
+        if let progress = Prefs.watchProgress(releaseId: r.id) { return progress.position }
         if let pr = Prefs.playerResume(releaseId: r.id) { return pr.position }
-        if Prefs.watchProgress(releaseId: r.id) != nil { return Prefs.watchProgress(releaseId: r.id)!.position }
         return r.lastViewEpisodePosition
     }
 
@@ -717,6 +727,7 @@ struct ReleaseView: View {
         error = nil
         do {
             let r = try await APIClient.shared.release(id: currentId, extended: true)
+            guard !Task.isCancelled, r.id == currentId else { return }
             await MainActor.run {
                 release = r
                 loading = false
@@ -750,11 +761,12 @@ struct ReleaseView: View {
         do {
             let t = try await APIClient.shared.episodeTypes(releaseId: r.id)
             let sorted = t.sorted { ($0.pinned ? 0 : 1, -$0.episodesCount) < ($1.pinned ? 0 : 1, -$1.episodesCount) }
-            await MainActor.run {
-                types = sorted
-                selectedTypeId = sorted.first?.id
-            }
-            guard let firstType = sorted.first else {
+            guard currentId == r.id, !Task.isCancelled else { return }
+            let saved = UserDefaults.standard.integer(forKey: "watch_type_\(r.id)")
+            let chosen = sorted.first { $0.id == saved } ?? sorted.first
+            types = sorted
+            selectedTypeId = chosen?.id
+            guard let firstType = chosen else {
                 await MainActor.run { episodesLoading = false; episodes = [] }
                 return
             }
@@ -777,12 +789,15 @@ struct ReleaseView: View {
         await MainActor.run { episodesLoading = true; episodesError = nil }
         do {
             let s = try await APIClient.shared.episodeSources(releaseId: currentId, typeId: typeId)
+            guard typeId == selectedTypeId, !Task.isCancelled else { return }
+            let saved = Prefs.watchProgress(releaseId: currentId)?.sourceId
+            let chosen = s.first { $0.id == saved } ?? s.first
             await MainActor.run {
                 sources = s
-                selectedSourceId = s.first?.id
+                selectedSourceId = chosen?.id
                 if s.isEmpty { episodesLoading = false; episodes = [] }
             }
-            if let first = s.first {
+            if let first = chosen {
                 await loadEpisodesList(sourceId: first.id)
             }
         } catch {
@@ -801,6 +816,7 @@ struct ReleaseView: View {
         await MainActor.run { episodesLoading = true; episodesError = nil }
         do {
             let e = try await APIClient.shared.episodes(releaseId: currentId, typeId: selectedTypeId ?? 0, sourceId: sourceId, sort: 1)
+            guard sourceId == selectedSourceId, !Task.isCancelled else { return }
             await MainActor.run {
                 episodes = e
                 episodesLoading = false
@@ -815,7 +831,7 @@ struct ReleaseView: View {
 
     private func playEpisode(_ index: Int) {
         guard index >= 0, index < episodes.count, let sourceId = selectedSourceId else { return }
-        playerRequest = PlayerRequest(releaseId: currentId, sourceId: sourceId, typeId: selectedTypeId ?? 0, episodes: episodes, startIndex: index, startPosition: 0)
+        playerRequest = PlayerRequest(releaseId: currentId, sourceId: sourceId, typeId: selectedTypeId ?? 0, episodes: episodes, startIndex: index, startPosition: 0, release: release, downloadsAllowed: sources.first(where: { $0.id == sourceId })?.isDownloadDisabled != true)
     }
 
     private func reloadComments(_ id: Int) async {

@@ -1,4 +1,3 @@
-// language: Swift 5.9, file: PlayerView.swift, target: iOS 16+
 import SwiftUI
 import AVKit
 import WebKit
@@ -12,19 +11,34 @@ struct PlayerRequest: Identifiable {
     let episodes: [Episode]
     let startIndex: Int
     let startPosition: Int
+    var release: Release? = nil
+    var downloadsAllowed = true
 }
 
 struct PlayerView: View {
     let request: PlayerRequest
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var session: Session
+    @AppStorage("player_autoplay") private var autoplay = true
+    @AppStorage("player_resume") private var resume = true
+    @AppStorage("player_landscape") private var landscape = false
+    @AppStorage("player_rate") private var speed = 1.0
+    @AppStorage("player_max_height") private var maxHeight = 0
+
     @State private var index: Int
+    @State private var generation = UUID()
     @State private var episode: Episode?
     @State private var loading = true
     @State private var error: String?
     @State private var lastPosition: Double = 0
     @State private var watchedSent = false
     @State private var webURL: URL?
+    @State private var streams: [EpisodeStream] = []
+    @State private var active: EpisodeStream?
+    @State private var seekTo: Double?
+    @State private var note: String?
+    @State private var savedOrientation: UIInterfaceOrientationMask?
 
     init(request: PlayerRequest) {
         self.request = request
@@ -32,272 +46,447 @@ struct PlayerView: View {
     }
 
     private var currentEpisode: Episode? {
-        guard index >= 0, index < request.episodes.count else { return nil }
-        return request.episodes[index]
+        request.episodes.indices.contains(index) ? request.episodes[index] : nil
+    }
+
+    private var title: String {
+        request.release?.title ?? episode?.release?.title ?? request.episodes.first?.release?.title ?? "Релиз \(request.releaseId)"
+    }
+
+    private var episodeName: String {
+        let name = episode?.name ?? currentEpisode?.name ?? ""
+        return name.isEmpty ? "Серия \(currentEpisode?.position ?? 0)" : name
     }
 
     private var hasNext: Bool { index + 1 < request.episodes.count }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            content
-                .ignoresSafeArea()
-
-            // top overlay
-            VStack {
-                HStack(spacing: 12) {
-                    Button {
-                        closeAndPersist()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(Color.black.opacity(0.5)))
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(episode?.name ?? "Серия \(currentEpisode?.position ?? 0)")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
-                        if let rel = episode?.release ?? request.episodes.first?.release {
-                            Text(rel.title).font(.system(size: 11)).foregroundColor(.white.opacity(0.7)).lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    if hasNext {
-                        Button {
-                            goNext()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("Следующая").font(.system(size: 12, weight: .medium))
-                                Image(systemName: "forward.end.fill").font(.system(size: 12))
+        VStack(spacing: 0) {
+            controls
+            ZStack {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if active != nil, let segment = skippable {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Button { seekTo = Double(segment.end) } label: {
+                                Label(segment.title.isEmpty ? "Пропустить" : "Пропустить · \(segment.title)", systemImage: "forward.fill")
+                                    .font(.subheadline).padding(10).background(.black.opacity(0.75), in: Capsule())
                             }
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 12).frame(height: 36)
-                            .background(Capsule().fill(Color.black.opacity(0.5)))
                         }
-                    }
+                        Spacer()
+                    }.padding()
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 8)
-                Spacer()
             }
         }
+        .background(Color.black.ignoresSafeArea())
+        .foregroundColor(.white)
+        .preferredColorScheme(.dark)
         .statusBarHidden(true)
-        .task(id: index) { await loadCurrent() }
-        .onDisappear { persistProgress() }
+        .task(id: generation) { await loadCurrent() }
+        .onAppear {
+            if landscape, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) {
+                savedOrientation = scene.interfaceOrientation.isPortrait ? .portrait : .landscape
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape))
+            }
+        }
+        .onChange(of: phase) { if $0 != .active { persistProgress() } }
+        .onDisappear {
+            persistProgress()
+            if let savedOrientation, let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: savedOrientation))
+            }
+        }
+        .alert("Плеер", isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) {
+            Button("Хорошо", role: .cancel) {}
+        } message: { Text(note ?? "") }
     }
 
-    @ViewBuilder
-    private var content: some View {
-        if loading {
-            VStack(spacing: 14) {
-                ProgressView().tint(.white).scaleEffect(1.3)
-                Text("Открываем серию...").font(.system(size: 14)).foregroundColor(.white.opacity(0.75))
+    private var controls: some View {
+        HStack(spacing: 12) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").frame(width: 40, height: 44)
+            }.accessibilityLabel("Закрыть")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(episodeName).font(.subheadline.bold()).lineLimit(1)
+                Text(title).font(.caption).foregroundColor(.white.opacity(0.7)).lineLimit(1)
             }
+            Spacer(minLength: 0)
+            if let episode, let stream = active ?? streams.first {
+                Menu {
+                    if active != nil {
+                        Picker("Скорость", selection: $speed) {
+                            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0], id: \.self) { value in
+                                Text(String(format: "%g×", value)).tag(value)
+                            }
+                        }
+                        if streams.count > 1 {
+                            Picker("Качество", selection: $active) {
+                                ForEach(streams, id: \.self) { option in
+                                    Text(option.label).tag(Optional(option))
+                                }
+                            }
+                        }
+                        if stream.hls {
+                            Picker("Максимальное разрешение HLS", selection: $maxHeight) {
+                                Text("Авто").tag(0)
+                                ForEach([360, 480, 720, 1080, 1440, 2160], id: \.self) { h in
+                                    Text(verbatim: "\(h)p").tag(h)
+                                }
+                            }
+                        }
+                        if webURL != nil {
+                            Button("Плеер источника") { active = nil }
+                        }
+                    } else {
+                        Button("Открыть в AVPlayer") { active = stream }
+                    }
+                    if request.downloadsAllowed && EpisodeStreams.allowsDownload(episode) {
+                        Button {
+                            let queued = DownloadStore.shared.enqueue(request: request, episode: episode, stream: stream, title: title)
+                            note = queued ? "Серия добавлена в «Загрузки» в настройках." : "Эта серия уже есть в «Загрузках»."
+                        } label: {
+                            Label("Скачать · \(stream.label)", systemImage: "arrow.down.circle")
+                        }
+                    }
+                    if let link = vlcURL(stream.url), UIApplication.shared.canOpenURL(link) {
+                        Button("Открыть в VLC") { UIApplication.shared.open(link) }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title3).frame(width: 40, height: 44)
+                }.accessibilityLabel("Параметры плеера")
+            }
+            if hasNext {
+                Button(action: goNext) {
+                    Image(systemName: "forward.end.fill").frame(width: 40, height: 44)
+                }.accessibilityLabel("Следующая серия")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+    }
+
+    private func vlcURL(_ media: URL) -> URL? {
+        var components = URLComponents(string: "vlc-x-callback://x-callback-url/stream")
+        components?.queryItems = [URLQueryItem(name: "url", value: media.absoluteString)]
+        return components?.url
+    }
+
+    private var skippable: EpisodeSegment? {
+        episode?.segments.values.first { $0.isSkippable && Double($0.start) <= lastPosition && lastPosition < Double($0.end) }
+    }
+
+    @ViewBuilder private var content: some View {
+        let key = generation
+        if loading {
+            ProgressView("Открываем серию…").tint(.white)
         } else if let error {
             VStack(spacing: 14) {
-                Image(systemName: "exclamationmark.triangle").font(.system(size: 34)).foregroundColor(.white.opacity(0.7))
-                Text("Ошибка").font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
-                Text(error).font(.system(size: 14)).foregroundColor(.white.opacity(0.7)).multilineTextAlignment(.center).padding(.horizontal, 30)
-                HStack(spacing: 10) {
-                    Button("Повторить") { Task { await loadCurrent() } }
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(.black)
-                        .padding(.horizontal, 20).frame(height: 44).background(Capsule().fill(.white))
-                    Button("Выйти") { closeAndPersist() }
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
-                        .padding(.horizontal, 20).frame(height: 44).background(Capsule().fill(Color.white.opacity(0.16)))
+                Image(systemName: "exclamationmark.triangle").font(.largeTitle)
+                Text(error).multilineTextAlignment(.center)
+                Button("Повторить") { reload() }.buttonStyle(.bordered)
+                if let url = webURL ?? episode.flatMap({ EpisodeStreams.webURL($0.url) }) {
+                    Link("Открыть в Safari", destination: url)
                 }
-            }
-        } else if let episode {
-            if episode.isDirectVideo, let url = URL(string: episode.url) {
-                AVPlayerContainer(url: url, startTime: lastPosition) { t in
-                    lastPosition = t
-                }
-            } else if let webURL {
-                WebPlayerView(url: webURL)
-            } else {
-                VStack(spacing: 10) {
-                    Text("Не удалось открыть видео").foregroundColor(.white)
-                    if let url = URL(string: episode.url) {
-                        Button("Открыть в Safari") { UIApplication.shared.open(url) }
-                            .foregroundColor(.white)
-                    }
-                }
-            }
+            }.padding()
+        } else if let stream = active {
+            AVPlayerContainer(asset: stream.asset, startTime: lastPosition, speed: speed, maxHeight: maxHeight, seekTo: $seekTo,
+                              onTime: { seconds in
+                guard key == generation, active == stream else { return }
+                record(seconds: seconds)
+            }, onEnd: {
+                guard key == generation, active == stream else { return }
+                finished()
+            }, onFailure: {
+                guard key == generation, active == stream else { return }
+                active = nil
+                if webURL == nil { self.error = "Не удалось воспроизвести видео" }
+                streams = []
+            }).id(stream)
+        } else if let webURL {
+            WebPlayerView(url: webURL, start: lastPosition, onProgress: { seconds, source in
+                guard generation == key, active == nil else { return }
+                record(seconds: seconds)
+                if streams.isEmpty, let source, EpisodeStreams.direct(source) { streams = [EpisodeStream(url: source)] }
+            }, onEnd: {
+                if key == generation && active == nil { finished() }
+            }, onFailure: {
+                if key == generation && active == nil { self.error = "Страница плеера недоступна" }
+            }).id(key)
         }
     }
 
-    private func loadCurrent() async {
+    @MainActor private func loadCurrent() async {
         guard let ep = currentEpisode else {
             error = "Серия не найдена"
             loading = false
             return
         }
-        loading = true
-        error = nil
-        webURL = nil
-        watchedSent = false
-        // resume position for the very first opened episode
-        if index == request.startIndex {
-            if let pr = Prefs.playerResume(releaseId: request.releaseId), pr.position == ep.position {
-                lastPosition = pr.seconds
-            } else {
-                lastPosition = 0
-            }
-        } else {
-            lastPosition = 0
-        }
+        let key = generation
+        let sourceID = ep.sourceId > 0 ? ep.sourceId : request.sourceId
         do {
-            let target = try await APIClient.shared.episodeTarget(releaseId: request.releaseId, sourceId: ep.sourceId != 0 ? ep.sourceId : request.sourceId, position: ep.position)
-            episode = target
-            if target.iframe {
-                if let url = URL(string: target.url) {
-                    webURL = url
-                } else {
-                    error = "Некорректная ссылка на видео"
-                }
+            let target: Episode
+            do {
+                target = try await APIClient.shared.episodeTarget(releaseId: request.releaseId, sourceId: sourceID, position: ep.position)
+            } catch APIError.network(_) where ep.iframe {
+                target = ep
             }
+            try Task.checkCancellation()
+            guard let url = EpisodeStreams.webURL(target.url) ?? EpisodeStreams.webURL(ep.url) else { throw APIError.badResponse }
+            let candidates = await EpisodeStreams.resolve(url)
+            guard !Task.isCancelled, key == generation else { return }
+            episode = target
+            if resume, let saved = Prefs.playerResume(releaseId: request.releaseId), saved.position == ep.position {
+                lastPosition = saved.seconds
+            } else {
+                lastPosition = index == request.startIndex ? Double(request.startPosition) : 0
+            }
+            if !EpisodeStreams.direct(url) {
+                webURL = ep.iframe ? EpisodeStreams.webURL(ep.url) ?? url : url
+            } else if ep.iframe, let original = EpisodeStreams.webURL(ep.url), !EpisodeStreams.direct(original) {
+                webURL = original
+            }
+            streams = candidates
+            active = candidates.first
             loading = false
-            markWatched(target)
         } catch {
+            guard !Task.isCancelled, key == generation else { return }
             loading = false
             self.error = errorMessage(error)
         }
     }
 
-    private func markWatched(_ target: Episode) {
-        guard !watchedSent else { return }
-        watchedSent = true
-        Prefs.setWatchProgress(releaseId: request.releaseId, sourceId: request.sourceId, position: target.position)
-        Task {
-            _ = try? await APIClient.shared.episodeWatch(releaseId: request.releaseId, sourceId: request.sourceId, position: target.position)
-            _ = try? await APIClient.shared.historyAdd(releaseId: request.releaseId, sourceId: request.sourceId, position: target.position)
+    private func record(seconds: Double) {
+        guard seconds.isFinite, seconds >= 0, let ep = currentEpisode else { return }
+        let elapsed = abs(lastPosition - seconds)
+        lastPosition = seconds
+        if seconds > 0 && !watchedSent {
+            watchedSent = true
+            let sourceID = ep.sourceId > 0 ? ep.sourceId : request.sourceId
+            let defaults = UserDefaults.standard
+            defaults.set(title, forKey: "last_release_title")
+            defaults.set(episodeName, forKey: "last_episode_name")
+            defaults.set(request.typeId, forKey: "watch_type_\(request.releaseId)")
+            Prefs.setWatchProgress(releaseId: request.releaseId, sourceId: sourceID, position: ep.position)
+            defaults.set(request.releaseId, forKey: "last_release_id")
+            persistProgress()
+            if session.isAuthorized {
+                let profile = session.profileId
+                Task {
+                    guard session.isAuthorized && profile == session.profileId else { return }
+                    _ = try? await APIClient.shared.episodeWatch(releaseId: request.releaseId, sourceId: sourceID, position: ep.position)
+                    guard session.isAuthorized && profile == session.profileId else { return }
+                    _ = try? await APIClient.shared.historyAdd(releaseId: request.releaseId, sourceId: sourceID, position: ep.position)
+                }
+            }
+        } else if elapsed > 5 || seconds.truncatingRemainder(dividingBy: 10) < 1 {
+            persistProgress()
         }
     }
 
     private func persistProgress() {
-        guard let ep = episode ?? currentEpisode else { return }
-        let pos = Int(lastPosition)
-        if pos > 5 {
-            Prefs.setPlayerResume(releaseId: request.releaseId, position: ep.position, seconds: lastPosition)
-            Task {
-                _ = try? await APIClient.shared.historyAdd(releaseId: request.releaseId, sourceId: request.sourceId, position: ep.position)
-            }
-        }
+        guard watchedSent, let ep = currentEpisode else { return }
+        Prefs.setPlayerResume(releaseId: request.releaseId, position: ep.position, seconds: resume ? lastPosition : 0)
+    }
+
+    private func finished() {
+        lastPosition = 0
+        persistProgress()
+        if autoplay { goNext() }
     }
 
     private func goNext() {
         guard hasNext else { return }
         persistProgress()
         index += 1
+        reload()
     }
 
-    private func closeAndPersist() {
-        persistProgress()
-        dismiss()
+    private func reload() {
+        generation = UUID()
+        watchedSent = false
+        loading = true
+        error = nil
+        streams = []
+        active = nil
+        episode = nil
+        webURL = nil
+        seekTo = nil
     }
 }
 
-// MARK: - AVPlayer
-
 struct AVPlayerContainer: UIViewControllerRepresentable {
-    let url: URL
-    let startTime: Double
-    let onTime: (Double) -> Void
+    let asset: AVURLAsset
+    var startTime: Double = 0
+    var speed: Double = 1
+    var maxHeight: Int = 0
+    @Binding var seekTo: Double?
+    var onTime: (Double) -> Void = { _ in }
+    var onEnd: () -> Void = {}
+    var onFailure: () -> Void = {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(onTime: onTime) }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        let player = AVPlayer(url: url)
-        vc.player = player
-        vc.allowsPictureInPicturePlayback = true
-        vc.canStartPictureInPictureAutomaticallyFromInline = true
-        context.coordinator.attach(player: player)
-        if startTime > 1 {
-            player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600)) { _ in
-                player.play()
-            }
-        } else {
-            player.play()
-        }
-        return vc
+        let controller = AVPlayerViewController()
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        controller.player = player
+        controller.allowsPictureInPicturePlayback = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        context.coordinator.attach(player, item: item, owner: self)
+        player.defaultRate = Float(speed)
+        if startTime > 1 { player.seek(to: CMTime(seconds: startTime, preferredTimescale: 600)) }
+        player.play()
+        return controller
     }
 
-    func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
-        if let player = uiViewController.player, let item = player.currentItem, let assetURL = (item.asset as? AVURLAsset)?.url, assetURL != url {
-            let newPlayer = AVPlayer(url: url)
-            uiViewController.player = newPlayer
-            context.coordinator.attach(player: newPlayer)
-            newPlayer.play()
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        guard let player = controller.player else { return }
+        if context.coordinator.speed != speed {
+            context.coordinator.speed = speed
+            player.defaultRate = Float(speed)
+            if player.rate > 0 { player.rate = Float(speed) }
         }
+        let h = CGFloat(maxHeight)
+        player.currentItem?.preferredMaximumResolution = CGSize(width: h * 16 / 9, height: h)
+        if let seekTo {
+            player.seek(to: CMTime(seconds: seekTo, preferredTimescale: 600))
+            DispatchQueue.main.async { self.seekTo = nil }
+        }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.detach()
+        controller.player = nil
     }
 
     final class Coordinator {
-        let onTime: (Double) -> Void
-        private var timeObserver: Any?
-        private weak var player: AVPlayer?
+        var speed: Double = 1
+        private var player: AVPlayer?
+        private var periodic: Any?
+        private var status: NSKeyValueObservation?
+        private var notifications: [NSObjectProtocol] = []
 
-        init(onTime: @escaping (Double) -> Void) { self.onTime = onTime }
-
-        func attach(player: AVPlayer) {
-            if let old = timeObserver, let oldPlayer = self.player {
-                oldPlayer.removeTimeObserver(old)
-            }
+        func attach(_ player: AVPlayer, item: AVPlayerItem, owner: AVPlayerContainer) {
             self.player = player
-            let interval = CMTime(seconds: 2, preferredTimescale: 600)
-            timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-                guard let self else { return }
-                if time.seconds.isFinite && time.seconds > 0 { self.onTime(time.seconds) }
+            self.speed = owner.speed
+            periodic = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak self] time in
+                guard self?.player != nil, time.seconds.isFinite else { return }
+                owner.onTime(time.seconds)
+            }
+            let center = NotificationCenter.default
+            notifications = [
+                center.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                    guard self?.player != nil else { return }
+                    self?.player?.seek(to: .zero)
+                    owner.onEnd()
+                },
+                center.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+                    if self?.player != nil { owner.onFailure() }
+                }
+            ]
+            status = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+                if item.status == .failed {
+                    DispatchQueue.main.async { [weak self] in
+                        if self?.player != nil { owner.onFailure() }
+                    }
+                }
             }
         }
 
-        deinit {
-            if let ob = timeObserver, let p = player { p.removeTimeObserver(ob) }
+        func detach() {
+            if let periodic { player?.removeTimeObserver(periodic) }
+            periodic = nil
+            status?.invalidate()
+            status = nil
+            notifications.forEach { NotificationCenter.default.removeObserver($0) }
+            notifications = []
+            player?.pause()
+            player = nil
         }
+        deinit { detach() }
     }
 }
 
-// MARK: - WKWebView player
-
 struct WebPlayerView: UIViewRepresentable {
     let url: URL
+    let start: Double
+    let onProgress: (Double, URL?) -> Void
+    let onEnd: () -> Void
+    let onFailure: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        // Observe the page's actual HTML5 player in an isolated content world.
+        let script = """
+        (() => {
+          let last = -1;
+          let resumed = false;
+          const start = \(start.isFinite ? max(0, start) : 0);
+          function update(event) {
+            const video = event.target;
+            if (!(video instanceof HTMLVideoElement) || video.mediaKeys || video.duration < 60) return;
+            if (event.type === "playing" && !resumed && Number.isFinite(video.duration)) {
+              resumed = true;
+              if (start > 1 && start < video.duration - 5) video.currentTime = start;
+            }
+            const seconds = Math.floor(video.currentTime);
+            if (event.type === "timeupdate" && seconds === last) return;
+            last = seconds;
+            window.webkit.messageHandlers.playback.postMessage({
+              time: seconds, ended: video.ended, src: video.currentSrc
+            });
+          }
+          ["playing", "timeupdate", "ended"].forEach(type => document.addEventListener(type, update, true));
+        })();
+        """
+        config.userContentController.add(context.coordinator, contentWorld: .defaultClient, name: "playback")
+        config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
-        webView.scrollView.isScrollEnabled = false
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+        webView.customUserAgent = EpisodeStreams.userAgent
         webView.load(URLRequest(url: url))
         return webView
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        if webView.url != url, !webView.isLoading {
-            webView.load(URLRequest(url: url))
-        }
+    // Identity changes with the episode. Never reload redirects on progress updates.
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "playback", contentWorld: .defaultClient)
+        webView.navigationDelegate = nil
+        webView.stopLoading()
+        webView.pauseAllMediaPlayback()
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let url = navigationAction.request.url {
-                webView.load(URLRequest(url: url))
-            }
-            return nil
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        let owner: WebPlayerView
+        init(owner: WebPlayerView) { self.owner = owner }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.frameInfo.isMainFrame, let values = message.body as? [String: Any],
+                  let time = values["time"] as? Double, time.isFinite, time >= 0, time < 86400 else { return }
+            owner.onProgress(time, EpisodeStreams.webURL(values["src"] as? String ?? ""))
+            if values["ended"] as? Bool == true { owner.onEnd() }
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code != NSURLErrorCancelled { owner.onFailure() }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if (error as NSError).code != NSURLErrorCancelled { owner.onFailure() }
         }
     }
 }

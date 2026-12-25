@@ -16,6 +16,9 @@ struct SettingsView: View {
     @AppStorage("player_resume") private var playerResume = true
     @AppStorage("player_landscape") private var playerLandscape = false
 
+    @AppStorage("alternate_icon") private var iconName = ""
+    private let icons = ["", "AppIconClassic", "AppIconDream", "AppIconRime"]
+    private let iconTitles = ["Основная", "Классика", "Мечта", "Иней"]
     @State private var cacheText = ""
     @State private var externalURL: URLBox?
     @State private var showLogoutConfirm = false
@@ -41,7 +44,7 @@ struct SettingsView: View {
         .background(p.bg.ignoresSafeArea())
         .navigationTitle("Настройки")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { refreshCacheInfo() }
+        .onAppear { refreshCacheInfo(); iconName = UIApplication.shared.alternateIconName ?? "" }
         .sheet(item: $externalURL) { box in WebSheet(url: box.url) }
         .confirmationDialog("Выйти из аккаунта?", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
             Button("Выйти", role: .destructive) { session.signOut() }
@@ -59,6 +62,25 @@ struct SettingsView: View {
                     Button("Выключена") { themeMode = 0 }
                     Button("Включена") { themeMode = 1 }
                     Button("По умолчанию") { themeMode = 2 }
+                }
+                if UIApplication.shared.supportsAlternateIcons {
+                    divider
+                    menuRow("Иконка приложения", iconTitles[icons.firstIndex(of: iconName) ?? 0], icon: "app.fill") {
+                        ForEach(icons.indices, id: \.self) { i in
+                            Button {
+                                let key = icons[i]
+                                UIApplication.shared.setAlternateIconName(key.isEmpty ? nil : key) { error in
+                                    DispatchQueue.main.async {
+                                        if error == nil { iconName = key }
+                                        else { session.showToast("Не получилось сменить иконку") }
+                                    }
+                                }
+                            } label: {
+                                if iconName == icons[i] { Label(iconTitles[i], systemImage: "checkmark") }
+                                else { Text(iconTitles[i]) }
+                            }
+                        }
+                    }
                 }
                 if isDarkActive {
                     divider
@@ -120,7 +142,7 @@ struct SettingsView: View {
                 divider
                 toggleRow("Горизонтальное положение", "Ориентация плеера", icon: "rectangle.landscape.rotate", isOn: $playerLandscape)
             }
-            Text("Встроенный плеер открывает прямые видео (HLS/MP4) в AVPlayer, а встроенные плееры источников — в WebView. Сторонние плееры и загрузки на iOS ограничены системой.")
+            Text("Прямые ссылки HLS и MP4 можно открыть в VLC. Загрузка доступна, когда её разрешает источник. Остальные серии открываются в плеере сайта.")
                 .font(.system(size: 11)).foregroundColor(p.textTertiary)
                 .padding(.horizontal, 4)
         }
@@ -139,6 +161,14 @@ struct SettingsView: View {
                     linkRow("Редактировать профиль", "Статус, аватар, соцсети, пароль", icon: "pencil")
                 }
                 .buttonStyle(.plain)
+                divider
+                NavigationLink(value: Route.qrLogin(nil)) {
+                    linkRow("Сканировать QR-код", "Войти на другом устройстве", icon: "qrcode.viewfinder")
+                }.buttonStyle(.plain)
+                divider
+                NavigationLink(value: Route.accountOptions) {
+                    linkRow("Приватность и аккаунт", "Видимость, почта, оформление и ограничения", icon: "lock.shield")
+                }.buttonStyle(.plain)
                 divider
                 NavigationLink(value: Route.blockList) {
                     linkRow("Блоклист", "Заблокированные пользователи", icon: "hand.raised.fill")
@@ -165,6 +195,16 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Данные и память")
             card {
+                NavigationLink(value: Route.downloads) {
+                    linkRow("Загрузки", "Очередь и серии без интернета", icon: "arrow.down.circle.fill")
+                }.buttonStyle(.plain)
+                divider
+                if session.isAuthorized {
+                    NavigationLink(value: Route.bookmarkFiles) {
+                        linkRow("Импорт и экспорт закладок", "Импорт Shikimori и сохранение списков", icon: "doc.badge.arrow.up")
+                    }.buttonStyle(.plain)
+                    divider
+                }
                 HStack(spacing: 10) {
                     iconBox("photo.on.rectangle")
                     VStack(alignment: .leading, spacing: 1) {

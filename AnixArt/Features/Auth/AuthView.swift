@@ -1,6 +1,7 @@
 // language: Swift 5.9, file: AuthView.swift, target: iOS 16+
 import SwiftUI
 
+@MainActor
 struct AuthView: View {
     enum Mode: String, CaseIterable { case signIn = "Вход", signUp = "Регистрация", restore = "Восстановление" }
 
@@ -21,7 +22,17 @@ struct AuthView: View {
     @State private var verifyCode = ""
     @State private var regHash = ""
     @State private var suggestedLogins: [String] = []
-    @State private var codeTimeLeft: Int = 0
+    @State private var loginTaken = false
+    @State private var registrationLength = 4
+    @State private var registrationExpiry = Date.distantPast
+    @State private var restoreLength = 4
+    @State private var restoreExpiry = Date.distantPast
+    @State private var regRepeat = ""
+    @State private var restoreRepeat = ""
+    @State private var credential: SocialCredential?
+    @State private var providers: [SocialProvider] = []
+    @StateObject private var oauth = SocialAuthSession()
+    @State private var action: Task<Void, Never>?
     // restore
     @State private var restoreData = ""
     @State private var restoreStep = false
@@ -48,7 +59,14 @@ struct AuthView: View {
                         ForEach(Mode.allCases, id: \.self) { m in Text(m.rawValue).tag(m) }
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: mode) { _ in resetErrors() }
+                    .onChange(of: mode) { next in
+                        resetErrors()
+                        if next != .signUp && credential != nil {
+                            credential = nil
+                            verifyStep = false
+                            resetRegistration()
+                        }
+                    }
 
                     if let errorText { ErrorBanner(message: errorText) }
                     if let infoText {
@@ -69,9 +87,16 @@ struct AuthView: View {
                         if restoreStep { restoreVerifyForm } else { restoreForm }
                     }
                 }
+                .disabled(busy)
                 .padding(20)
             }
             .background(p.bg.ignoresSafeArea())
+            .task { providers = await SocialProvider.available() }
+            .onDisappear {
+                action?.cancel()
+                oauth.cancel()
+                busy = false
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -118,9 +143,24 @@ struct AuthView: View {
                 if busy { ProgressView().tint(p.onAccent) } else { Text("Войти") }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(busy || login.isEmpty || password.isEmpty)
-            .opacity((busy || login.isEmpty || password.isEmpty) ? 0.6 : 1)
+            .disabled(busy || login.isEmpty || password.isEmpty || password.count > 32)
+            .opacity((busy || login.isEmpty || password.isEmpty || password.count > 32) ? 0.6 : 1)
             .padding(.top, 4)
+
+            NavigationLink {
+                QRSignInView()
+            } label: {
+                Label("Войти по QR-коду", systemImage: "qrcode")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(SoftButtonStyle())
+
+            ForEach(providers) { provider in
+                Button { startOAuth(provider) } label: {
+                    Text("Войти через \(provider.title)").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(SoftButtonStyle())
+            }
 
             Button("Забыли пароль?") {
                 restoreData = login
@@ -131,21 +171,60 @@ struct AuthView: View {
         }
     }
 
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        resetErrors()
+        action = Task { @MainActor in
+            defer { if !Task.isCancelled { busy = false } }
+            do { try await work() }
+            catch {
+                guard !Task.isCancelled else { return }
+                if case APIError.server(_, let message) = error {
+                    errorText = message ?? "Не удалось выполнить запрос. Проверьте данные и повторите попытку."
+                } else { errorText = errorMessage(error) }
+            }
+        }
+    }
+
     private func submitSignIn() {
+        let name = login.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, (1...32).contains(password.count) else { return }
+        run {
+            do {
+                let j = try await APIClient.shared.signIn(login: name, password: password)
+                try session.completeLogin(j)
+            } catch {
+                if !Task.isCancelled { errorText = signInErrorText(error) }
+            }
+        }
+    }
+
+    private func startOAuth(_ provider: SocialProvider) {
         guard !busy else { return }
         resetErrors()
         busy = true
-        Task {
-            do {
-                try await session.signIn(login: login.trimmingCharacters(in: .whitespaces), password: password)
-                await MainActor.run {
-                    busy = false
-                    dismiss()
+        oauth.begin(provider) { result in
+            busy = false
+            switch result {
+            case .success(let identity):
+                run {
+                    let j = try await APIClient.shared.postForm("auth/" + provider.id, fields: identity.fields, token: "")
+                    try Task.checkCancellation()
+                    if j.int("code") == 3 {
+                        resetRegistration()
+                        credential = identity
+                        regEmail = j.str("email")
+                        mode = .signUp
+                    } else if j.int("code") == 2 {
+                        errorText = "Anixart не принял авторизацию через \(provider.title). Войдите по логину."
+                    } else {
+                        try session.completeLogin(APIClient.shared.check(j))
+                    }
                 }
-            } catch {
-                await MainActor.run {
-                    busy = false
-                    errorText = signInErrorText(error)
+            case .failure(let error):
+                if !(error is CancellationError) {
+                    errorText = "Не удалось войти через \(provider.title). Повторите попытку или введите логин и пароль."
                 }
             }
         }
@@ -176,17 +255,48 @@ struct AuthView: View {
 
     private var signUpForm: some View {
         VStack(spacing: 12) {
+            if let credential {
+                Text("Аккаунт \(credential.provider.title) ещё не связан с Anixart. Укажите логин и почту для регистрации.")
+                    .foregroundColor(p.textSecondary)
+                Button("Регистрация с паролем") { self.credential = nil }
+                    .foregroundColor(p.accent)
+            }
             TextField("Логин (от 3 до 20 символов)", text: $regLogin)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .textFieldStyle(AnixTextFieldStyle())
+                .task(id: regLogin) {
+                    let current = regLogin.trimmingCharacters(in: .whitespaces)
+                    suggestedLogins = []
+                    loginTaken = false
+                    guard (3...20).contains(current.count) else { return }
+                    do {
+                        try await Task.sleep(nanoseconds: 450_000_000)
+                        let j = try await APIClient.shared.checkLogin(credential == nil ? current : current.lowercased())
+                        try Task.checkCancellation()
+                        loginTaken = j["available"].boolValue == false
+                        suggestedLogins = loginTaken ? j.strings("suggested_logins") : []
+                    } catch { }
+                }
+            if loginTaken && suggestedLogins.isEmpty {
+                Text("Логин занят").font(.footnote).foregroundColor(p.danger)
+            }
             TextField("Email", text: $regEmail)
                 .textInputAutocapitalization(.never)
                 .keyboardType(.emailAddress)
                 .autocorrectionDisabled()
                 .textFieldStyle(AnixTextFieldStyle())
-            SecureField("Пароль (от 6 символов)", text: $regPassword)
-                .textFieldStyle(AnixTextFieldStyle())
+            if credential == nil {
+                SecureField("Пароль (6–32 символа)", text: $regPassword)
+                    .textContentType(.newPassword)
+                    .textFieldStyle(AnixTextFieldStyle())
+                SecureField("Повторите пароль", text: $regRepeat)
+                    .textContentType(.newPassword)
+                    .textFieldStyle(AnixTextFieldStyle())
+                if !regRepeat.isEmpty && regRepeat != regPassword {
+                    Text("Пароли не совпадают").font(.footnote).foregroundColor(p.danger)
+                }
+            }
 
             if !suggestedLogins.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -233,8 +343,8 @@ struct AuthView: View {
                 if busy { ProgressView().tint(p.onAccent) } else { Text("Создать аккаунт") }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(busy || regLogin.count < 3 || regEmail.isEmpty || regPassword.isEmpty || !consent)
-            .opacity((busy || regLogin.count < 3 || regEmail.isEmpty || regPassword.isEmpty || !consent) ? 0.6 : 1)
+            .disabled(busy || !canRegister)
+            .opacity((busy || !canRegister) ? 0.6 : 1)
             .padding(.top, 4)
         }
     }
@@ -249,18 +359,20 @@ struct AuthView: View {
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .textFieldStyle(AnixTextFieldStyle())
+                .onChange(of: verifyCode) { value in
+                    verifyCode = String(value.filter { $0.isASCII && $0.isNumber }.prefix(registrationLength))
+                }
                 .multilineTextAlignment(.center)
                 .font(.system(size: 22, weight: .semibold))
             Button(action: submitVerify) {
                 if busy { ProgressView().tint(p.onAccent) } else { Text("Подтвердить") }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(busy || verifyCode.count < 4)
-            .opacity((busy || verifyCode.count < 4) ? 0.6 : 1)
+            .disabled(busy || verifyCode.count != registrationLength)
+            .opacity((busy || verifyCode.count != registrationLength) ? 0.6 : 1)
 
             HStack(spacing: 16) {
-                Button("Отправить код ещё раз") { resendCode() }
-                    .foregroundColor(p.accent)
+                resendButton(until: registrationExpiry, restore: false)
                 Button("Изменить данные") {
                     verifyStep = false
                     resetErrors()
@@ -271,90 +383,135 @@ struct AuthView: View {
         }
     }
 
+    private var canRegister: Bool {
+        (3...20).contains(regLogin.trimmingCharacters(in: .whitespaces).count) && consent &&
+        !regEmail.trimmingCharacters(in: .whitespaces).isEmpty &&
+        (credential != nil || ((6...32).contains(regPassword.count) && regPassword == regRepeat))
+    }
+
+    private func resetRegistration() {
+        regPassword = ""
+        regRepeat = ""
+        regHash = ""
+        verifyStep = false
+        verifyCode = ""
+        consent = false
+        suggestedLogins = []
+    }
+
+    private var registrationFields: [String: String] {
+        var fields = credential?.fields ?? ["password": regPassword]
+        fields["login"] = regLogin
+        fields["email"] = regEmail
+        return fields
+    }
+
     private func submitSignUp() {
-        guard !busy else { return }
-        resetErrors()
-        busy = true
-        let login = regLogin.trimmingCharacters(in: .whitespaces)
-        let email = regEmail.trimmingCharacters(in: .whitespaces)
-        Task {
-            do {
-                let j = try await APIClient.shared.signUp(login: login, email: email, password: regPassword)
-                await MainActor.run {
-                    busy = false
-                    suggestedLogins = []
-                    verifyStep = true
-                    regHash = j.str("hash")
-                    if let s = j["suggested_logins"].arrayValue?.compactMap({ $0.stringValue }) { suggestedLogins = s }
-                    infoText = "Мы отправили код на \(email). Введите его, чтобы завершить регистрацию."
+        guard canRegister else { return }
+        regLogin = regLogin.trimmingCharacters(in: .whitespaces)
+        if credential != nil { regLogin = regLogin.lowercased() }
+        regEmail = regEmail.trimmingCharacters(in: .whitespaces)
+        let path = "auth/" + (credential?.provider.id ?? "signUp")
+        run {
+            let j = try await APIClient.shared.postForm(path, fields: registrationFields, token: "", headers: ["X-Long-Code": "1"])
+            try Task.checkCancellation()
+            let code = j.int("code", -1)
+            let alreadySent = code == (credential == nil ? 7 : 8)
+            guard code == 0 || alreadySent else {
+                suggestedLogins = j.strings("suggested_logins")
+                if credential == nil {
+                    errorText = [2: "Проверьте логин.", 3: "Проверьте адрес почты.", 4: "Проверьте пароль.",
+                                 5: "Логин уже занят.", 6: "Эта почта уже используется.", 8: "Не удалось отправить код.",
+                                 9: "Почтовый сервис не поддерживается.", 10: "Слишком много регистраций. Попробуйте позже."][code]
+                } else {
+                    errorText = [2: "Повторите вход через выбранный сервис.", 4: "Проверьте логин.",
+                                 5: "Проверьте адрес почты.", 6: "Логин уже занят.", 7: "Эта почта уже используется.",
+                                 9: "Почтовый сервис не поддерживается.", 10: "Слишком много регистраций. Попробуйте позже."][code]
                 }
-            } catch {
-                await MainActor.run {
-                    busy = false
-                    if let api = error as? APIError, case .server(_, let msg) = api, let msg, !msg.isEmpty {
-                        errorText = msg
-                    } else {
-                        errorText = "Не удалось создать аккаунт. Проверьте данные и попробуйте снова."
-                    }
-                }
+                if errorText == nil { errorText = "Регистрация не удалась. Проверьте данные." }
+                return
             }
+            if code == 0 && j["profile"].int("id") > 0 {
+                try session.completeLogin(j)
+                return
+            }
+            suggestedLogins = []
+            verifyStep = true
+            verifyCode = ""
+            regHash = j.str("hash")
+            updateCode(j, restore: false)
+            if alreadySent { infoText = "Код уже отправлен. Проверьте почту." }
         }
     }
 
     private func submitVerify() {
-        guard !busy else { return }
-        resetErrors()
-        busy = true
-        let login = regLogin.trimmingCharacters(in: .whitespaces)
-        let email = regEmail.trimmingCharacters(in: .whitespaces)
-        Task {
-            do {
-                try await session.verifyRegistration(login: login, email: email, password: regPassword, code: verifyCode.trimmingCharacters(in: .whitespaces), hash: regHash)
-                await MainActor.run {
-                    busy = false
-                    dismiss()
-                }
-            } catch {
-                await MainActor.run {
-                    busy = false
-                    if let api = error as? APIError, case .server(let code, let msg) = api {
-                        if let msg, !msg.isEmpty { errorText = msg }
-                        else {
-                            switch code {
-                            case 7: errorText = "Неверный код подтверждения."
-                            case 8: errorText = "Срок действия кода истёк. Запросите новый."
-                            case 9: errorText = "Ошибка проверки. Начните регистрацию заново."
-                            case 10: errorText = "Почтовый сервис временно недоступен."
-                            case 11: errorText = "Слишком много попыток регистрации. Попробуйте позже."
-                            default: errorText = "Неверный код или срок его действия истёк."
-                            }
-                        }
-                    } else {
-                        errorText = "Неверный код или срок его действия истёк."
-                    }
-                }
+        guard verifyCode.count == registrationLength else { return }
+        var fields = registrationFields
+        fields["hash"] = regHash
+        fields["code"] = verifyCode.trimmingCharacters(in: .whitespaces)
+        run {
+            let j = try await APIClient.shared.postForm("auth/verify", fields: fields, token: "")
+            try Task.checkCancellation()
+            switch j.int("code", -1) {
+            case 0: try session.completeLogin(j)
+            case 5, 6:
+                verifyStep = false
+                suggestedLogins = j.strings("suggested_logins")
+                errorText = j.int("code") == 5 ? "Логин уже занят." : "Эта почта уже используется."
+            case 7: errorText = "Неверный код подтверждения."
+            case 8: errorText = "Срок действия кода истёк. Запросите новый."
+            case 9: errorText = "Ошибка проверки. Начните регистрацию заново."
+            case 10: errorText = "Почтовый сервис не поддерживается."
+            case 11: errorText = "Слишком много попыток регистрации. Попробуйте позже."
+            default: errorText = "Проверьте код и данные регистрации."
             }
         }
     }
 
-    private func resendCode() {
-        guard !busy else { return }
-        resetErrors()
-        busy = true
-        let login = regLogin.trimmingCharacters(in: .whitespaces)
-        Task {
-            do {
-                _ = try await APIClient.shared.resendCode(login: login, email: regEmail.trimmingCharacters(in: .whitespaces), password: regPassword, hash: regHash)
-                await MainActor.run {
-                    busy = false
-                    infoText = "Код отправлен повторно."
-                }
-            } catch {
-                await MainActor.run {
-                    busy = false
-                    errorText = "Не удалось отправить код. Попробуйте позже."
-                }
+    private func updateCode(_ j: JSON, restore: Bool) {
+        let length = j.int("code_length", restore ? restoreLength : registrationLength) == 5 ? 5 : 4
+        let now = Date()
+        let deadline = j.optInt("code_time_left").map { now.addingTimeInterval(Double($0)) }
+            ?? Date(timeIntervalSince1970: j.dbl("codeTimestampExpires", j.dbl("timestampExpires")))
+        if restore {
+            restoreLength = length
+            restoreExpiry = deadline
+        } else {
+            registrationLength = length
+            registrationExpiry = deadline
+        }
+    }
+
+    private func resendButton(until deadline: Date, restore: Bool) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            if context.date < deadline {
+                Text("Повтор через \(formatDuration(Int(ceil(deadline.timeIntervalSince(context.date)))))")
+                    .foregroundColor(p.textSecondary)
+            } else {
+                Button("Отправить код ещё раз") { resendCode(restore: restore) }
+                    .foregroundColor(p.accent)
+                    .disabled(restore && !(6...32).contains(restoreNewPassword.count))
             }
+        }
+    }
+
+    private func resendCode(restore: Bool) {
+        guard Date() >= (restore ? restoreExpiry : registrationExpiry) else { return }
+        run {
+            let j: JSON
+            if restore {
+                j = try await APIClient.shared.restoreResend(data: restoreData, password: restoreNewPassword, hash: restoreHash)
+                restoreHash = j.str("hash", restoreHash)
+                restoreCode = ""
+            } else {
+                var fields = registrationFields
+                fields["hash"] = regHash
+                j = try await APIClient.shared.formOK("auth/resend", fields: fields, token: "", headers: ["X-Long-Code": "1"])
+                regHash = j.str("hash", regHash)
+                verifyCode = ""
+            }
+            updateCode(j, restore: restore)
+            infoText = "Код отправлен повторно."
         }
     }
 
@@ -385,62 +542,71 @@ struct AuthView: View {
                 .keyboardType(.numberPad)
                 .textContentType(.oneTimeCode)
                 .textFieldStyle(AnixTextFieldStyle())
-            SecureField("Новый пароль", text: $restoreNewPassword)
+                .onChange(of: restoreCode) { value in
+                    restoreCode = String(value.filter { $0.isASCII && $0.isNumber }.prefix(restoreLength))
+                }
+            SecureField("Новый пароль (6–32 символа)", text: $restoreNewPassword)
                 .textFieldStyle(AnixTextFieldStyle())
+            SecureField("Повторите пароль", text: $restoreRepeat)
+                .textContentType(.newPassword)
+                .textFieldStyle(AnixTextFieldStyle())
+            if !restoreRepeat.isEmpty && restoreRepeat != restoreNewPassword {
+                Text("Пароли не совпадают").font(.footnote).foregroundColor(p.danger)
+            }
             Button(action: submitRestoreVerify) {
                 if busy { ProgressView().tint(p.onAccent) } else { Text("Сменить пароль и войти") }
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(busy || restoreCode.isEmpty || restoreNewPassword.count < 6)
-            .opacity((busy || restoreCode.isEmpty || restoreNewPassword.count < 6) ? 0.6 : 1)
+            .disabled(busy || !canRestore)
+            .opacity((busy || !canRestore) ? 0.6 : 1)
+            resendButton(until: restoreExpiry, restore: true)
+            Button("Изменить данные") { restoreStep = false; resetErrors() }
+                .foregroundColor(p.accent)
         }
     }
 
+    private var canRestore: Bool {
+        restoreCode.count == restoreLength && (6...32).contains(restoreNewPassword.count)
+        && restoreRepeat == restoreNewPassword
+    }
+
     private func submitRestore() {
-        guard !busy else { return }
-        resetErrors()
-        busy = true
-        let data = restoreData.trimmingCharacters(in: .whitespaces)
-        Task {
+        restoreData = restoreData.trimmingCharacters(in: .whitespaces)
+        guard !restoreData.isEmpty else { return }
+        run {
+            let j: JSON
             do {
-                let j = try await APIClient.shared.restore(data: data)
-                await MainActor.run {
-                    busy = false
-                    restoreHash = j.str("hash")
-                    restoreStep = true
-                    infoText = "Код отправлен на привязанную почту."
-                }
-            } catch {
-                await MainActor.run {
-                    busy = false
-                    errorText = "Не удалось найти аккаунт или отправить код."
-                }
+                j = try await APIClient.shared.restore(data: restoreData)
+            } catch APIError.server(let code, _) {
+                errorText = code == 2 ? "Аккаунт не найден." : "Не удалось отправить код. Попробуйте позже."
+                return
             }
+            try Task.checkCancellation()
+            restoreHash = j.str("hash")
+            restoreCode = ""
+            restoreNewPassword = ""
+            restoreRepeat = ""
+            restoreStep = true
+            updateCode(j, restore: true)
+            infoText = j.int("code") == 3 ? "Код уже отправлен. Проверьте почту." : "Код отправлен на привязанную почту."
         }
     }
 
     private func submitRestoreVerify() {
-        guard !busy else { return }
-        resetErrors()
-        busy = true
-        let data = restoreData.trimmingCharacters(in: .whitespaces)
-        Task {
+        guard canRestore else { return }
+        run {
             do {
-                try await session.restoreVerify(data: data, password: restoreNewPassword, hash: restoreHash, code: restoreCode.trimmingCharacters(in: .whitespaces))
-                await MainActor.run {
-                    busy = false
-                    dismiss()
-                }
-            } catch {
-                await MainActor.run {
-                    busy = false
-                    if let api = error as? APIError, case .server(let code, let msg) = api {
-                        if let msg, !msg.isEmpty { errorText = msg }
-                        else if code == 4 { errorText = "Неверный код." }
-                        else if code == 5 { errorText = "Срок действия кода истёк." }
-                        else if code == 6 { errorText = "Ошибка проверки. Запросите код заново." }
-                        else { errorText = "Неверный код или пароль слишком простой." }
-                    } else { errorText = "Неверный код или пароль слишком простой." }
+                let j = try await APIClient.shared.restoreVerify(
+                    data: restoreData, password: restoreNewPassword, hash: restoreHash,
+                    code: restoreCode.trimmingCharacters(in: .whitespaces))
+                try session.completeLogin(j)
+            } catch APIError.server(let code, _) {
+                switch code {
+                case 3: errorText = "Проверьте новый пароль."
+                case 4: errorText = "Неверный код."
+                case 5: errorText = "Срок действия кода истёк."
+                case 6: errorText = "Ошибка проверки. Запросите код заново."
+                default: errorText = "Не удалось изменить пароль."
                 }
             }
         }
@@ -451,5 +617,3 @@ struct AuthView: View {
         infoText = nil
     }
 }
-
-

@@ -8,7 +8,19 @@ enum Route: Hashable {
     case article(Int)
     case channel(Int)
     case comments(CommentKind, Int, String)
-    case replies(CommentKind, Int)
+    case replies(CommentKind, Int, Int)
+    case qrLogin(String?)
+    case downloads
+    case feedDetail(FeedDetail)
+    case report(String, Int)
+    case badges(Int)
+    case accountOptions
+    case bookmarkFiles
+    case videos(Int, Int?)
+    case profileVideos(Int)
+    case commentVotes(CommentKind, Int)
+    case accountActivity(String, Int)
+    case scopedSearch(String, Int, String)
     case notifications
     case settings
     case notificationPrefs
@@ -45,8 +57,20 @@ struct RouteView: View {
             ChannelView(channelId: id)
         case .comments(let kind, let targetId, let title):
             CommentsView(kind: kind, targetId: targetId, title: title)
-        case .replies(let kind, let commentId):
-            RepliesView(kind: kind, commentId: commentId)
+        case .replies(let kind, let commentId, let targetId):
+            RepliesView(kind: kind, commentId: commentId, targetId: targetId)
+        case .qrLogin(let key): QRApprovalView(key: key)
+        case .downloads: DownloadsView()
+        case .feedDetail(let detail): FeedDetailView(detail: detail)
+        case .report(let kind, let id): ReportView(kind: kind, target: id)
+        case .badges(let id): BadgesView(profileId: id)
+        case .accountOptions: AccountOptionsView()
+        case .bookmarkFiles: BookmarkFilesView()
+        case .videos(let id, let category): VideoLibrary(releaseId: id, categoryId: category)
+        case .profileVideos(let id): VideoLibrary(releaseId: 0, categoryId: nil, profileId: id)
+        case .commentVotes(let kind, let id): CommentVotesView(kind: kind, commentId: id)
+        case .accountActivity(let kind, let id): AccountActivity(kind: kind, profileId: id)
+        case .scopedSearch(let scope, let id, let title): ScopedSearch(scope: scope, target: id, title: title)
         case .notifications:
             NotificationsView()
         case .settings:
