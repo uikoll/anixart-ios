@@ -403,6 +403,7 @@ struct CollectionEditorView: View {
 
     let existing: Collection?
     let onSaved: (Collection?) -> Void
+    private let initialReleaseIds: [Int]
     @State private var titleText: String
     @State private var descriptionText: String
     @State private var isPrivate: Bool
@@ -416,6 +417,7 @@ struct CollectionEditorView: View {
     init(existing: Collection?, presetReleases: [Release], onSaved: @escaping (Collection?) -> Void) {
         self.existing = existing
         self.onSaved = onSaved
+        self.initialReleaseIds = presetReleases.map { $0.id }
         self._titleText = State(initialValue: existing?.title ?? "")
         self._descriptionText = State(initialValue: existing?.description ?? "")
         self._isPrivate = State(initialValue: existing?.isPrivate ?? false)
@@ -547,11 +549,14 @@ struct CollectionEditorView: View {
         busy = true
         error = nil
         let ids = selected.map { $0.id }
+        let idsChanged = Set(ids) != Set(initialReleaseIds)
         Task {
             do {
                 let j: JSON
                 if let e = existing {
-                    j = try await APIClient.shared.editCollection(id: e.id, title: titleText, description: descriptionText, isPrivate: isPrivate, releaseIds: ids)
+                    // Only send the releases list when the selection actually changed, so an
+                    // incompletely loaded list can never drop releases on the server.
+                    j = try await APIClient.shared.editCollection(id: e.id, title: titleText, description: descriptionText, isPrivate: isPrivate, releaseIds: idsChanged ? ids : nil)
                 } else {
                     j = try await APIClient.shared.createCollection(title: titleText, description: descriptionText, isPrivate: isPrivate, releaseIds: ids)
                 }
