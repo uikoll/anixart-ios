@@ -118,8 +118,8 @@ struct ProfileView: View {
                             }
                             Text(prof.isOnline ? "в сети" : "был(а) \(timeAgo(prof.lastActivityTime))")
                                 .font(.system(size: 11)).foregroundColor(p.textSecondary)
-                            if !prof.badgeName.isEmpty {
-                                Text("· \(prof.badgeName!)").font(.system(size: 11)).foregroundColor(p.textSecondary).lineLimit(1)
+                            if let badge = prof.badgeName, !badge.isEmpty {
+                                Text("· \(badge)").font(.system(size: 11)).foregroundColor(p.textSecondary).lineLimit(1)
                             }
                         }
                     }

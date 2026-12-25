@@ -368,9 +368,9 @@ struct CollectionView: View {
         do {
             let j = try await APIClient.shared.collection(id: collectionId)
             collection = Collection(j["collection"])
-            let r = try await APIClient.shared.collectionReleases(id: collectionId, page: 1)
+            let r = try await APIClient.shared.collectionReleases(id: collectionId, page: 0)
             releases = r.items
-            page = 1
+            page = 0
             hasMore = r.hasMore
             loading = false
         } catch {
