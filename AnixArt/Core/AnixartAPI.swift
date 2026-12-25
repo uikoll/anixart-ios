@@ -49,6 +49,40 @@ extension APIClient {
         return PageResult(items: items, hasMore: hasMore(json, count: items.count))
     }
 
+    // MARK: - Social sign-in & QR
+
+    func signInWithVk(accessToken: String) async throws -> JSON {
+        try check(try await postForm("auth/vk", fields: ["vkAccessToken": accessToken]))
+    }
+
+    func signInWithTelegram(idToken: String) async throws -> JSON {
+        try check(try await postForm("auth/telegram", fields: ["telegramIdToken": idToken]))
+    }
+
+    func signInWithYandex(accessToken: String) async throws -> JSON {
+        try check(try await postForm("auth/yandex", fields: ["yandexAccessToken": accessToken]))
+    }
+
+    func qrCreate(device: String) async throws -> JSON {
+        try check(try await postForm("auth/qr/create", fields: ["device": device]))
+    }
+
+    func qrStatus(key: String, secret: String) async throws -> JSON {
+        try check(try await postForm("auth/qr/status", fields: ["key": key, "secret": secret]))
+    }
+
+    func qrOpen(key: String) async throws -> JSON {
+        try check(try await postForm("auth/qr/open", fields: ["key": key]))
+    }
+
+    func qrConfirm(key: String, pin: String) async throws -> JSON {
+        try check(try await postForm("auth/qr/confirm", fields: ["key": key, "pin": pin]))
+    }
+
+    func qrDecline(key: String) async throws -> JSON {
+        try check(try await postForm("auth/qr/decline", fields: ["key": key]))
+    }
+
     // MARK: - Config
 
     func fetchConfigURLs() async -> [String] {
