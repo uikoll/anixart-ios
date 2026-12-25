@@ -937,7 +937,7 @@ struct FriendsView: View {
                 switch (isOwn ? tab : 0) {
                 case 1: return try await APIClient.shared.friendRequestsIn(page: page)
                 case 2: return try await APIClient.shared.friendRequestsOut(page: page)
-                case 3: return page == 0 ? try await APIClient.shared.friendRecommendations() : PageResult(items: [], hasMore: false)
+                case 3: return page == 0 ? try await APIClient.shared.friendRecommendations() : PageResult<ProfileFull>(items: [], hasMore: false)
                 default: return try await APIClient.shared.friends(profileId: targetId, page: page)
                 }
             }))

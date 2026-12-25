@@ -616,14 +616,19 @@ extension APIClient {
         try await postOK("article/event", body: ["articleId": .num(id), "type": .string(type)])
     }
 
-    func channels(page: Int, isBlog: Bool? = nil, isSubscribed: Bool? = nil, sort: Int? = nil) async throws -> PageResult<Channel> {
+    func channels(page: Int, isBlog: Bool? = nil, isSubscribed: Bool? = nil, permission: Int? = nil, sort: Int? = 1) async throws -> PageResult<Channel> {
         var body: [String: JSON] = [:]
-        if let isBlog { body["isBlog"] = .bool(isBlog) }
-        if let isSubscribed { body["isSubscribed"] = .bool(isSubscribed) }
+        if let isBlog { body["is_blog"] = .bool(isBlog) }
+        if let isSubscribed { body["is_subscribed"] = .bool(isSubscribed) }
+        if let permission { body["permission"] = .num(permission) }
         if let sort { body["sort"] = .num(sort) }
         let j = try await postOK("channel/all/\(page)", body: .object(body))
         let items = j.arr("content").filter { $0.int("id") != 0 }.map { Channel($0) }
         return PageResult(items: items, hasMore: hasMore(j, count: items.count))
+    }
+
+    func managedChannels(page: Int, isSubscribed: Bool? = nil) async throws -> PageResult<Channel> {
+        try await channels(page: page, isBlog: false, isSubscribed: isSubscribed, permission: 1, sort: 1)
     }
 
     func channel(id: Int) async throws -> Channel {

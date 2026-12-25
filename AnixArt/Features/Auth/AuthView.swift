@@ -160,8 +160,13 @@ struct AuthView: View {
             case .banned(false): return "Аккаунт заблокирован."
             case .server(let code, let message):
                 if let message, !message.isEmpty { return message }
-                if code == 1 { return "Неверный логин или пароль." }
-                return "Не удалось войти (код \(code)). Попробуйте ещё раз."
+                switch code {
+                case 2: return "Неверный логин."
+                case 3: return "Неверный пароль."
+                case 402: return "Аккаунт заблокирован."
+                case 403: return "Аккаунт заблокирован навсегда."
+                default: return "Не удалось войти (код \(code)). Попробуйте ещё раз."
+                }
             default: return api.errorDescription ?? "Ошибка"
             }
         }
@@ -313,8 +318,18 @@ struct AuthView: View {
             } catch {
                 await MainActor.run {
                     busy = false
-                    if let api = error as? APIError, case .server(_, let msg) = api, let msg, !msg.isEmpty {
-                        errorText = msg
+                    if let api = error as? APIError, case .server(let code, let msg) = api {
+                        if let msg, !msg.isEmpty { errorText = msg }
+                        else {
+                            switch code {
+                            case 7: errorText = "Неверный код подтверждения."
+                            case 8: errorText = "Срок действия кода истёк. Запросите новый."
+                            case 9: errorText = "Ошибка проверки. Начните регистрацию заново."
+                            case 10: errorText = "Почтовый сервис временно недоступен."
+                            case 11: errorText = "Слишком много попыток регистрации. Попробуйте позже."
+                            default: errorText = "Неверный код или срок его действия истёк."
+                            }
+                        }
                     } else {
                         errorText = "Неверный код или срок его действия истёк."
                     }
@@ -420,7 +435,13 @@ struct AuthView: View {
             } catch {
                 await MainActor.run {
                     busy = false
-                    errorText = "Неверный код или пароль слишком простой."
+                    if let api = error as? APIError, case .server(let code, let msg) = api {
+                        if let msg, !msg.isEmpty { errorText = msg }
+                        else if code == 4 { errorText = "Неверный код." }
+                        else if code == 5 { errorText = "Срок действия кода истёк." }
+                        else if code == 6 { errorText = "Ошибка проверки. Запросите код заново." }
+                        else { errorText = "Неверный код или пароль слишком простой." }
+                    } else { errorText = "Неверный код или пароль слишком простой." }
                 }
             }
         }
