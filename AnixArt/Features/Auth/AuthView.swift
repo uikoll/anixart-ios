@@ -66,6 +66,7 @@ struct AuthView: View {
                             verifyStep = false
                             resetRegistration()
                         }
+                        if next != .restore { resetRestore() }
                     }
 
                     if let errorText { ErrorBanner(message: errorText) }
@@ -163,6 +164,7 @@ struct AuthView: View {
             }
 
             Button("Забыли пароль?") {
+                resetRestore()
                 restoreData = login
                 mode = .restore
             }
@@ -500,7 +502,19 @@ struct AuthView: View {
         run {
             let j: JSON
             if restore {
-                j = try await APIClient.shared.restoreResend(data: restoreData, password: restoreNewPassword, hash: restoreHash)
+                j = try await APIClient.shared.postForm("auth/restore/resend", fields: [
+                    "data": restoreData, "password": restoreNewPassword, "hash": restoreHash
+                ], headers: ["X-Long-Code": "1"])
+                let code = j.int("code", -1)
+                if code != 0 {
+                    switch code {
+                    case 2: errorText = "Аккаунт не найден."
+                    case 3: errorText = "Срок действия кода истёк. Запросите новый код."
+                    case 4: errorText = "Не удалось отправить код. Попробуйте позже."
+                    default: errorText = errorMessage(APIError.server(code: code, message: nil))
+                    }
+                    return
+                }
                 restoreHash = j.str("hash", restoreHash)
                 restoreCode = ""
             } else {
@@ -595,21 +609,42 @@ struct AuthView: View {
     private func submitRestoreVerify() {
         guard canRestore else { return }
         run {
-            do {
-                let j = try await APIClient.shared.restoreVerify(
-                    data: restoreData, password: restoreNewPassword, hash: restoreHash,
-                    code: restoreCode.trimmingCharacters(in: .whitespaces))
+            let j = try await APIClient.shared.postForm("auth/restore/verify", fields: [
+                "data": restoreData, "password": restoreNewPassword, "hash": restoreHash,
+                "code": restoreCode.trimmingCharacters(in: .whitespaces)
+            ])
+            switch j.int("code", -1) {
+            case 0:
                 try session.completeLogin(j)
-            } catch APIError.server(let code, _) {
-                switch code {
-                case 3: errorText = "Проверьте новый пароль."
-                case 4: errorText = "Неверный код."
-                case 5: errorText = "Срок действия кода истёк."
-                case 6: errorText = "Ошибка проверки. Запросите код заново."
-                default: errorText = "Не удалось изменить пароль."
+            case 2:
+                errorText = "Аккаунт не найден."
+            case 3:
+                errorText = "Проверьте новый пароль: он не подходит по требованиям (6–32 символа)."
+            case 4:
+                restoreCode = ""
+                if let left = j.optInt("attempts_left") {
+                    errorText = left > 0 ? "Неверный код. Осталось попыток: \(left)." : "Попытки исчерпаны. Запросите новый код."
+                } else {
+                    errorText = "Неверный код."
                 }
+            case 5:
+                errorText = "Срок действия кода истёк. Запросите новый."
+            case 6:
+                errorText = "Ошибка проверки. Запросите код заново."
+            default:
+                errorText = "Не удалось изменить пароль."
             }
         }
+    }
+
+    private func resetRestore() {
+        restoreStep = false
+        restoreCode = ""
+        restoreNewPassword = ""
+        restoreRepeat = ""
+        restoreHash = ""
+        restoreLength = 4
+        restoreExpiry = .distantPast
     }
 
     private func resetErrors() {

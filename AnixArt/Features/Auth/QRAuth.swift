@@ -91,10 +91,11 @@ struct QRSignInView: View {
             let response = try await APIClient.shared.qrCreate(device: "Apple " + UIDevice.current.model)
             try Task.checkCancellation()
             let key = response.str("key"), secret = response.str("secret")
-            let interval = response.int("poll_interval", 3)
-            let expiry = response.int("expires_in")
-            guard !key.isEmpty, !secret.isEmpty, (1...3600).contains(interval),
-                  expiry > 0, response.str("pin").count == 4 else { throw APIError.badResponse }
+            // Spec: expires_in defaults to 600, poll_interval defaults to 3 and is never below 2 seconds.
+            let interval = min(3600, max(2, response.int("poll_interval", 3)))
+            let rawExpiry = response.int("expires_in")
+            let expiry = rawExpiry > 0 ? rawExpiry : 600
+            guard !key.isEmpty, !secret.isEmpty, response.str("pin").count == 4 else { throw APIError.badResponse }
             deadline = Date().addingTimeInterval(TimeInterval(expiry))
             pin = response.str("pin")
             image = try QRAuth.image(key)
@@ -163,10 +164,13 @@ struct QRApprovalView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $scanning) {
             NavigationStack {
-                QRScanner { value in
+                QRScanner(finish: { value in
                     scanning = false
                     accept(value)
-                }
+                }, failed: {
+                    scanning = false
+                    problem = "Не удалось запустить камеру. Проверьте разрешение в настройках."
+                })
                 .navigationTitle("Сканировать QR-код")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { scanning = false } } }
@@ -232,11 +236,16 @@ struct QRApprovalView: View {
 
 private struct QRScanner: UIViewControllerRepresentable {
     let finish: (String?) -> Void
+    let failed: () -> Void
 
     @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         var finish: ((String?) -> Void)?
-        init(_ finish: @escaping (String?) -> Void) { self.finish = finish }
+        var failed: (() -> Void)?
+        init(_ finish: @escaping (String?) -> Void, failed: @escaping () -> Void) {
+            self.finish = finish
+            self.failed = failed
+        }
 
         func dataScanner(_ scanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
             for item in addedItems {
@@ -250,19 +259,21 @@ private struct QRScanner: UIViewControllerRepresentable {
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+    func makeCoordinator() -> Coordinator { Coordinator(finish, failed: failed) }
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
                                                isHighlightingEnabled: true)
         scanner.delegate = context.coordinator
+        let coordinator = context.coordinator
         DispatchQueue.main.async {
-            do { try scanner.startScanning() } catch { finish(nil) }
+            do { try scanner.startScanning() } catch { coordinator.failed?() }
         }
         return scanner
     }
     func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {}
     static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
         coordinator.finish = nil
+        coordinator.failed = nil
         scanner.stopScanning()
     }
 }

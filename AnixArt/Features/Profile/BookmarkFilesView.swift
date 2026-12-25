@@ -166,7 +166,7 @@ struct BookmarkFilesView: View {
             }
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
             var data = Data(text.utf8)
-            if format == 0 { data = Data([0xEF, 0xBB, 0xBF]) + data } // BOM for Excel
+            if format == 0 { data.insert(contentsOf: [0xEF, 0xBB, 0xBF] as [UInt8], at: 0) } // UTF-8 BOM for Excel
             try data.write(to: url, options: .atomic)
             await MainActor.run {
                 exporting = false
