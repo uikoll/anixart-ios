@@ -61,9 +61,12 @@ struct AuthView: View {
                     }
 
                     switch mode {
-                    case .signIn: signInForm
-                    case .signUp: verifyStep ? verifyForm : signUpForm
-                    case .restore: restoreStep ? restoreVerifyForm : restoreForm
+                    case .signIn:
+                        signInForm
+                    case .signUp:
+                        if verifyStep { verifyForm } else { signUpForm }
+                    case .restore:
+                        if restoreStep { restoreVerifyForm } else { restoreForm }
                     }
                 }
                 .padding(20)

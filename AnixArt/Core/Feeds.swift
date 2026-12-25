@@ -44,14 +44,14 @@ final class PagedFeed<Item: Identifiable & Hashable>: ObservableObject {
             hasMore = r.hasMore && !r.items.isEmpty
             loadedOnce = true
             isLoading = false
-        } catch {
+        } catch let err {
             guard gen == generation else { return }
             isLoading = false
             loadedOnce = true
-            if case APIError.unauthorized = error {
+            if case APIError.unauthorized = err {
                 error = "Требуется авторизация"
             } else {
-                error = errorMessage(error)
+                error = errorMessage(err)
             }
         }
     }

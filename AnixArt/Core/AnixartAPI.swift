@@ -390,7 +390,7 @@ extension APIClient {
     }
 
     func uploadAvatar(_ data: Data) async throws -> JSON {
-        try check(try await upload("profile/preference/avatar/edit", fileField: "image", filename: "avatar.jpg", mime: "image/jpeg", data: data, fields: ["name": "image"]))
+        try check(try await upload("profile/preference/avatar/edit", fileField: "image", filename: "avatar.jpg", mime: "image/jpeg", data: data, fields: ["name": ""]))
     }
 
     func deleteAvatar() async throws -> JSON {
@@ -647,6 +647,56 @@ extension APIClient {
 
     func channelMute(id: Int, muted: Bool) async throws -> JSON {
         try await postOK(muted ? "channel/mute/\(id)" : "channel/unmute/\(id)")
+    }
+
+    // MARK: - Account actions
+
+    func profileVotesUnvoted(page: Int) async throws -> PageResult<Release> {
+        pageReleases(try await getOK("profile/vote/release/unvoted/\(page)"))
+    }
+
+    func deletionStatus() async throws -> JSON {
+        try await getOK("profile/deletion/status")
+    }
+
+    func deletionRequest(password: String) async throws -> JSON {
+        try await formOK("profile/deletion/request", fields: ["password": password])
+    }
+
+    func deletionCancel() async throws -> JSON {
+        try await postOK("profile/deletion/cancel")
+    }
+
+    func toggleNotificationPreference(_ key: String) async throws -> JSON {
+        try await getOK("profile/preference/notification/\(key)/edit")
+    }
+
+    func editNotificationStatuses(_ statuses: [Int]) async throws -> JSON {
+        try await postOK("profile/preference/notification/status/edit", body: ["profileStatusNotificationPreferences": .array(statuses.map { .num($0) })])
+    }
+
+    func editNotificationTypes(_ typeIds: [Int]) async throws -> JSON {
+        try await postOK("profile/preference/notification/type/edit", body: ["profileTypeNotificationPreferences": .array(typeIds.map { .num($0) })])
+    }
+
+    func editPinnedSection(_ id: Int) async throws -> JSON {
+        try await postOK("profile/preference/section/edit", body: ["id": .num(id)])
+    }
+
+    func privacyEdit(kind: String, permission: Int) async throws -> JSON {
+        try await postOK("profile/preference/privacy/\(kind)/edit", body: ["permission": .num(permission)])
+    }
+
+    func incognitoToggle() async throws -> JSON {
+        try await getOK("profile/preference/privacy/incognito/edit")
+    }
+
+    func changeEmail(currentEmail: String, currentPassword: String, newEmail: String) async throws -> JSON {
+        try await formOK("profile/preference/email/change", fields: ["current_email": currentEmail, "current_password": currentPassword, "new_email": newEmail], headers: ["API-Version": "v2"])
+    }
+
+    func changeEmailVerify(newEmail: String, code: Int, hash: String) async throws -> JSON {
+        try await getOK("profile/preference/email/verify", query: ["new_email": newEmail, "code": "\(code)", "hash": hash])
     }
 
     // MARK: - Reports

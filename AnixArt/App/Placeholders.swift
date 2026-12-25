@@ -10,10 +10,6 @@ struct PlaceholderScreen: View {
     }
 }
 
-struct ProfileView: View {
-    let profileId: Int
-    var body: some View { PlaceholderScreen(title: "Профиль") }
-}
 struct ArticleView: View {
     let articleId: Int
     var body: some View { PlaceholderScreen(title: "Запись") }
@@ -30,33 +26,6 @@ struct SettingsView: View {
 }
 struct NotificationPrefsView: View {
     var body: some View { PlaceholderScreen(title: "Настройки уведомлений") }
-}
-struct FriendsView: View {
-    let profileId: Int
-    var body: some View { PlaceholderScreen(title: "Друзья") }
-}
-struct ProfileListView: View {
-    let profileId: Int
-    let status: Int
-    var body: some View { PlaceholderScreen(title: "Списки") }
-}
-struct ProfileVotesView: View {
-    let profileId: Int
-    var body: some View { PlaceholderScreen(title: "Оценки") }
-}
-struct ProfileCollectionsView: View {
-    let profileId: Int
-    var body: some View { PlaceholderScreen(title: "Коллекции") }
-}
-struct ProfileCommentsView: View {
-    let profileId: Int
-    var body: some View { PlaceholderScreen(title: "Комментарии") }
-}
-struct BlockListView: View {
-    var body: some View { PlaceholderScreen(title: "Блоклист") }
-}
-struct ProfileEditView: View {
-    var body: some View { PlaceholderScreen(title: "Редактировать профиль") }
 }
 struct ChannelsBrowseView: View {
     var body: some View { PlaceholderScreen(title: "Каналы") }

@@ -135,15 +135,17 @@ struct CommentCard: View {
 
                     Spacer(minLength: 0)
 
-                    Button {
-                        if session.requireAuth(reason: "Войдите, чтобы отвечать на комментарии") {
-                            replySheet = true
+                    if targetId != 0 {
+                        Button {
+                            if session.requireAuth(reason: "Войдите, чтобы отвечать на комментарии") {
+                                replySheet = true
+                            }
+                        } label: {
+                            Text("Ответить").font(.system(size: 12, weight: .medium)).foregroundColor(p.textSecondary)
+                                .padding(.horizontal, 10).frame(height: 30)
                         }
-                    } label: {
-                        Text("Ответить").font(.system(size: 12, weight: .medium)).foregroundColor(p.textSecondary)
-                            .padding(.horizontal, 10).frame(height: 30)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }

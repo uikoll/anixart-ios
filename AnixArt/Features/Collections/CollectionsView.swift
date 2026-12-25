@@ -757,9 +757,9 @@ struct CollectionPickerSheet: View {
             let r = try await APIClient.shared.collectionMyForRelease(releaseId: releaseId)
             collections = r.items
             loading = false
-        } catch {
+        } catch let err {
             loading = false
-            error = errorMessage(error)
+            error = errorMessage(err)
         }
     }
 

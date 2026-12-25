@@ -217,6 +217,13 @@ final class Session: ObservableObject {
         if profileId == 0 { profileId = pid; Prefs.profileId = pid }
     }
 
+    func replaceToken(_ newToken: String) {
+        guard !newToken.isEmpty else { return }
+        token = newToken
+        APIClient.shared.token = newToken
+        Prefs.token = newToken
+    }
+
     func signOut() {
         token = ""
         profileId = 0
@@ -243,7 +250,7 @@ final class Session: ObservableObject {
                 authReason = "Сессия истекла. Войдите снова."
                 authPresented = true
                 return
-            else:
+            default:
                 showToast(api.errorDescription ?? "Произошла ошибка")
                 return
             }
