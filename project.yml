@@ -49,9 +49,13 @@ targets:
           - CFBundleURLName: com.swiftsoft.anixart
             CFBundleURLSchemes:
               - anixart
+              - vk54701760
+        UIBackgroundModes: [audio]
+        NSCameraUsageDescription: "Камера нужна для сканирования QR-кода на другом устройстве."
         NSPhotoLibraryUsageDescription: "Доступ к галерее нужен, чтобы менять аватар и обложки коллекций."
         NSPhotoLibraryAddUsageDescription: "Доступ нужен для сохранения изображений."
         LSApplicationQueriesSchemes:
+          - vlc-x-callback
           - youtube
           - vk
           - tg
@@ -62,6 +66,7 @@ targets:
         PRODUCT_NAME: AnixArt
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconClassic AppIconDream AppIconRime"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: "NO"
         CURRENT_PROJECT_VERSION: "26122510"
