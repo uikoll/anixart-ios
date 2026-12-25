@@ -91,21 +91,21 @@
 
 ## 2. Недопортированные фичи (по приоритету)
 
-### 2.1 Смена иконки приложения (P1, просто)
+### 2.1 Смена иконки приложения (P1, просто) — ✅ сделано: `AppIconClassic/Dream/Rime`, переключение в «Настройки → Внешний вид → Иконка приложения»
 Android: 4 иконки (`AppIconDefault` = night, `AppIconClassic`, `AppIconDream`, `AppIconRime`).
 - Исходники в `docs/assets/`: `ic_launcher*.png` (192px) + `*_background.png`; векторные исходники в APK: `res/drawable/ic_launcher_{classic,night,dream,rime}_foreground.xml`, градиенты — `res/drawable/$ic_launcher_*_foreground__{0,1,2}.xml`, фоны: classic `#FFFFFF`, night `#212121`, dream/rime — background PNG. Собрать 1024×1024 PNG (1024 без альфы) для Classic/Dream/Rime (Default уже есть `AppIcon-1024.png`).
 - В `project.yml`: `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: AppIconClassic AppIconDream AppIconRime` (или `CFBundleAlternateIcons` в `info.properties`), иконки — отдельные `AppIcon*.appiconset`.
 - UI: `SettingsView` → «Внешний вид» → «Иконка приложения» (Основная/Классика/Мечта/Иней) → `UIApplication.shared.setAlternateIconName(_:)` (проверять `supportsAlternateIcons`; на симуляторе может не работать — тест на устройстве). Сохранять выбор в `@AppStorage`.
 - DoD: переключение работает после перезапуска, в Info.plist видны alternate icons, сборка зелёная.
 
-### 2.2 QR-вход (P1, без внешних зависимостей)
+### 2.2 QR-вход (P1, без внешних зависимостей) — ✅ сделано: `QRSignInView` + `QRApprovalView` (камера `DataScannerViewController`, фото, ссылка), все коды ошибок
 Спека: `auth_profile.md` §1.7.
 - Устройство A (без входа): `POST auth/qr/create` (form `device` = `"\(UIDevice.current.model)"` или `"iOS \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)"`) → `{key, secret, pin, expires_in, poll_interval}`. Показать QR (CoreImage `CIFilter.qrCodeGenerator`, payload = `https://anixart-app.com/sign-in/qr?key=\(key)`), рядом pin. Поллинг `POST auth/qr/status` (form `key`, `secret`) каждые `poll_interval` сек: `status` 0 ждём, 1 сканирован, 2 подтверждён (`profile`, `profileToken` → `Session.saveAuth`), ошибки: code 2 истёк, 3 отклонён, 4 попытки, 6 rate limit. Таймер `expires_in`.
 - Устройство B (с токеном): deep link `anixart://sign-in/qr?key=…` или `https://anixart.tv/sign-in/qr?key=…` → экран подтверждения с pin: `POST auth/qr/open` (form `key`), `POST auth/qr/confirm` (form `key`, `pin`), `POST auth/qr/decline` (form `key`).
 - Точка входа: кнопка «Войти по QR» в `AuthView` (режим «Показать QR»), обработка deep link в `DeepLink.handle` + показ экрана в `MainShell`/`RootView`.
 - DoD: полный цикл на двух устройствах/симуляторах (или create → status → confirm через curl), истёкший QR показывает понятное сообщение.
 
-### 2.3 Вход через VK / Yandex / Google / Telegram (P2, зависит от ключей)
+### 2.3 Вход через VK / Yandex / Google / Telegram (P2, зависит от ключей) — 🟡 частично: VK ID через `ASWebAuthenticationSession` + PKCE и `auth/vk` (вход и регистрация); Yandex/Google/Telegram скрыты — в APK нет пригодных для iOS ключей/redirect URI
 Флаги доступности приходят в `GET config/urls` (`vk_auth_available`, `yandex_auth_available`, `google_auth_available`, `telegram_auth_available`) — показывать провайдера только если `true`.
 - Эндпоинты: `POST auth/vk` (form `vkAccessToken`), `auth/yandex` (`yandexAccessToken`), `auth/google` (`googleIdToken`), `auth/telegram` (`telegramIdToken`); регистрация: те же пути + `login`, `email`, `X-Long-Code: 1`. Коды ответов и логику «нужна регистрация» смотреть в `presentation/auth/signup/*` и `AuthRepository` (декомпилированный APK; в репо его нет — дергать у владельца или повторить запросом).
 - Ключи из APK: VK `client_id=51552953` (implicit: `https://oauth.vk.com/authorize?client_id=51552953&redirect_uri=https://oauth.vk.com/blank.html&response_type=token`), Yandex `client_id=a980f00536554180b4826f7daa76f060` (`https://oauth.yandex.ru/authorize?response_type=token&client_id=…`), redirect URI — уточнить по манифесту (`AuthActivity` deep links). Получать токен через `ASWebAuthenticationSession` (callback scheme `anixart://`), затем `auth/vk|yandex`.
@@ -113,7 +113,7 @@ Android: 4 иконки (`AppIconDefault` = night, `AppIconClassic`, `AppIconDre
 - Telegram: веб-виджет/`idToken` их домена `app1593901251-login.tg.dev` — если токен не добывается, кнопку скрыть.
 - DoD: провайдеры с реальными ключами входят и регистрируются end-to-end; без ключей — скрыты, сборка зелёная.
 
-### 2.4 Прямые ссылки из парсеров → нативный AVPlayer (P1 для Kodik, P2 остальное)
+### 2.4 Прямые ссылки из парсеров → нативный AVPlayer (P1 для Kodik, P2 остальное) — ✅ сделано: Kodik, AniLibria (+ page fallback), Sibnet, RuTube, Sovetromantica, Myvi, StudioMir, VK Video, Allvideo/CSST/secvideo; `ok.ru` и `my.mail.ru` — fallback в WKWebView
 Спека: `release_player.md` §4.2 (и `assets`/строки из APK).
 - **Kodik** (самый частый источник): для `episode.iframe && url.contains("kodik")` после `episode/target` вытащить `d`/`s`/`ip` (или взять ссылку из target), запросить `https://kodikres.com/api/video-links?p=56a768d08f43091901c44b54fe970049&link=<url>&d=<d>&s=<s>` (точный формат — в спеке §4.2) → карта качеств `{360,480,720,1080}` HLS → `AVURLAsset` с `AVURLAssetHTTPHeaderFieldsKey: ["Referer": origin, "User-Agent": …]` → `AVPlayer`.
 - **VK Video**: анонимный токен `https://oauth.vk.com/oauth/get_anonym_token?client_id=51552953&client_secret=qgr0yWwXCrsxA1jnRtRX&device_id=<uuid>` → `https://api.vk.com/method/video.get?access_token=…&videos=<owner>_<id>_<hash>&v=5.131` (iOS UA) → m3u8.
@@ -121,28 +121,28 @@ Android: 4 иконки (`AppIconDefault` = night, `AppIconClassic`, `AppIconDre
 - Интеграция в `PlayerView`: если ссылка получена — `AVPlayerContainer` (как сейчас для direct), иначе fallback `WKWebView`. Добавить выбор качества (AVPlayerItem с URL по качеству) и скорость (`player.rate`).
 - DoD: для релиза 21054 (Kodik) и ещё 2-3 источников серия стартует в AVPlayer; при отказе парсера — без ошибки, открывается WebView; старые прямые ссылки работают.
 
-### 2.5 Офлайн-загрузки (P2)
+### 2.5 Офлайн-загрузки (P2) — ✅ сделано: `DownloadStore` + `DownloadsView` (фон, MP4/HLS, Wi‑Fi-only, пауза/повтор, офлайн-плеер, `episode/target?download=true`)
 - Скачать можно только то, что даёт прямой URL/HLS (после парсеров 2.4); иначе кнопка «Скачать» скрыта/неактивна с подсказкой.
 - Реализация: `AVAssetDownloadURLSession` (HLS с шифрованием — `AVURLAsset` + `AVAssetDownloadTask`, хранение `AVAssetDownloadStorageManager`), для mp4 — `URLSession` download + перемещение в `Application Support/Downloads`. Очередь, прогресс, пауза/отмена, лимит «только по Wi-Fi» (`NWPathMonitor`), удаление одного/всех.
 - Экран «Загрузки» (`Route.downloads`, кнопка в `SettingsView` → «Данные и память»): список (постер, релиз, серия, качество, размер, статус/прогресс), воспроизведение локального файла (`AVPlayer(url: localURL)`), удаление свайпом. Персистентность — JSON в Application Support.
 - DoD: серия скачивается, играет в авиарежиме, удаляется, список переживает перезапуск; на iframe-only контенте честный отказ.
 
-### 2.6 Редакторы статей и каналов (P3, большой объём)
+### 2.6 Редакторы статей и каналов (P3, большой объём) — ✅ сделано: `ArticleEditor`/`ChannelEditor`/`ArticleDraft`, `FeedDetail`, черновики, медиа и embed через editor.anixsekai.com
 - Эндпоинты (`api_endpoints.txt`): `POST article/create/{c_id}`, `article/edit/{a_id}`, `article/delete/{a_id}`, `article/edit/pinned/{a_id}`; `POST channel/create`, `channel/edit/{c_id}`, `channel/delete/{c_id}`, `channel/avatar/upload/{c_id}`, `channel/cover/upload/{c_id}` (multipart), `channel/editor/available/all`, `article/suggestion/*`. Тела запросов — `request/articles/*`, `request/channels/*` (декомпилировать APK; часть в `api_endpoints.txt`).
 - Формат `payload`: блоки `{id, type, name, data}` типов `paragraph, header, quote, delimiter, list, media, embed` (рендер уже есть в `ArticleView`).
 - UI: простой блочный редактор (добавить/удалить/переместить блок, загрузка медиа), предпросмотр, черновик локально; канал: название/описание/аватар/обложка, приватность и т.п. Кнопки «Написать»/«Создать» в `FeedView` показывать, когда редактор готов (или вести в веб-редактор `https://editor.anixsekai.com/` через `WebSheet` как временный fallback).
 - DoD: создание/редактирование/удаление записи и канала работают на живом аккаунте; черновик не теряется.
 
-### 2.7 Значки и витрина профиля (P3)
+### 2.7 Значки и витрина профиля (P3) — ✅ сделано: `BadgesView`/`BadgeDetailSheet` (категории, витрина, установка/снятие, пин до 3); drag-reorder API есть, UI-сортировки нет
 Спека: `auth_profile.md` §2.6.
 - `GET profile/{id}/badge/list?recent=`, `profile/{id}/badge/list/{categoryId}/{page}`, `POST/GET profile/preference/badge/edit/{id}`, `badge/remove`, `badge/showcase/pin|unpin/{id}`, `badge/showcase/reorder` (`{"ids":[…]}`, максимум 3).
 - UI: секция «Значки» в `ProfileView` (grid по редкости), bottom sheet с описанием/условиями, «Установить/Снять», пин на витрину, reorder.
 
-### 2.8 Жалобы и модерация (P3)
+### 2.8 Жалобы и модерация (P3) — ✅ сделано: `ReportView` для релиза/записи/канала/профиля/коллекции/серии/комментариев; `process` для модераторов не портирован
 - `GET report/{kind}/reasons` (`release, profile, channel, collection, article, episode, comment/release, comment/article, comment/collection`), `POST report/{kind}` с `ReportRequest` (тело посмотреть в APK: `network/request/report/ReportRequest.java`), ответ `ReportResponse`.
 - UI: «Пожаловаться» в меню релиза/профиля/канала/коллекции/записи/комментария → выбор причины + комментарий. Для модераторов — `POST {prefix}/comment/process/{id}` (диалог «Обработать»), `POST profile/process/{id}`.
 
-### 2.9 Прочие расхождения (P3, по мере сил)
+### 2.9 Прочие расхождения (P3, по мере сил) — 🟡 частично: сделаны экспорт/импорт закладок, scoped search, приватность/аккаунт, история никнейма, здоровье, смена email, видео релиза/профиля, VLC, смена иконки; не сделаны редактирование комментариев, `process`-модерация, Torlook, Lottie, reorder значков
 - Комментарии: редактирование своего (`POST {prefix}/comment/edit/{id}`, `CommentEditRequest {message, spoiler}`), выбор `replyToProfileId` при ответе, сортировка 1/2/3.
 - История: удаление записи (`history/delete/{r_id}`) свайпом/меню на карточке.
 - Закладки: экспорт/импорт (`export/bookmarks`, `import/bookmarks` + `import/status`) — file exporter/importer.
