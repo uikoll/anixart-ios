@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-15
@@ -34,7 +38,7 @@ jobs:
           } 2>&1 | tee build.log
 
       - name: Package IPA
-        if: always()
+        if: steps.build.outcome == 'success'
         run: |
           APP=build/Build/Products/Release-iphoneos/AnixArt.app
           if [ -d "$APP" ]; then
@@ -54,7 +58,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view build >/dev/null 2>&1 || gh release create build --title "AnixArt iOS — build" --notes "Automated unsigned build (ad-hoc signed) of the AnixArt iOS port."
-          for f in AnixArt-11.2-unsigned.ipa build.log; do
-            if [ -f "$f" ]; then gh release upload build "$f" --clobber; fi
-          done
+          gh release view build >/dev/null 2>&1 || gh release create build --title "AnixArt iOS - build" --notes "Automated unsigned build (ad-hoc signed) of the AnixArt iOS port."
+          # Never overwrite the last good IPA with a broken build: publish the IPA only after a green xcodebuild.
+          if [ "${{ steps.build.outcome }}" = "success" ] && [ -f AnixArt-11.2-unsigned.ipa ]; then
+            gh release upload build AnixArt-11.2-unsigned.ipa --clobber
+          fi
+          if [ -f build.log ]; then gh release upload build build.log --clobber; fi
