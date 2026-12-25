@@ -1,0 +1,10 @@
+# build output
+build/
+Payload/
+*.xcarchive/
+AnixArt.xcodeproj/
+
+# local binary artifacts (IPA is published via GitHub Releases, tag "build")
+ipa/*.ipa
+ipa/*.log
+assets_b64/*.ipa

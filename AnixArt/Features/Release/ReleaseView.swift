@@ -721,6 +721,9 @@ struct ReleaseView: View {
                 release = r
                 loading = false
                 resetEpisodeState()
+                commentsPreview = []
+                collections = []
+                relatedList = []
             }
             if !r.isAdult || adultConfirmed {
                 await loadEpisodes(r)

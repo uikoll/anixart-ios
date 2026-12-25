@@ -777,8 +777,14 @@ struct CollectionPickerSheet: View {
                 }
                 onChanged?()
                 await load()
-            } catch {
-                session.handleError(error)
+            } catch let err {
+                // codes 5/6 = the release is already in / not in the collection — resync silently
+                if let api = err as? APIError, case .server(let code, _) = api, code == 5 || code == 6 {
+                    await load()
+                    onChanged?()
+                } else {
+                    session.handleError(err)
+                }
             }
             busyIds.remove(c.id)
         }

@@ -11,7 +11,7 @@ struct RootView: View {
             .environmentObject(session)
             .onAppear { session.bootstrap() }
             .sheet(isPresented: $session.authPresented) {
-                AuthView().environmentObject(session)
+                AuthSheetHost().environmentObject(session)
             }
     }
 
@@ -21,6 +21,15 @@ struct RootView: View {
         case 1: return .dark
         default: return nil
         }
+    }
+}
+
+struct AuthSheetHost: View {
+    @Environment(\.colorScheme) private var scheme
+    @AppStorage("deep_black") private var deepBlack = false
+
+    var body: some View {
+        AuthView().palette(Palette(scheme, deepBlack: deepBlack))
     }
 }
 

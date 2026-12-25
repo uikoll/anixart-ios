@@ -225,17 +225,18 @@ struct FeedView: View {
                     }
                     .padding(.horizontal, 12)
                 }
-                if tab != .managed {
+                if tab == .my {
                     Menu {
-                        Button("За всё время") { date = 0 }
+                        Button("За всё время") { date = 5 }
                         Button("За день") { date = 1 }
                         Button("За неделю") { date = 2 }
                         Button("За месяц") { date = 3 }
                         Button("За год") { date = 4 }
-                        Button("Только новое") { date = 5 }
+                        Button("Без фильтра") { date = 0 }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "calendar").font(.system(size: 13))
+                            if date != 0 { Text(dateTitle).font(.system(size: 12, weight: .medium)) }
                             Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                         }
                         .foregroundColor(date == 0 ? p.textSecondary : p.accent)
@@ -252,12 +253,23 @@ struct FeedView: View {
         .navigationBarHidden(true)
     }
 
+    private var dateTitle: String {
+        switch date {
+        case 1: return "День"
+        case 2: return "Неделя"
+        case 3: return "Месяц"
+        case 4: return "Год"
+        case 5: return "Всё время"
+        default: return ""
+        }
+    }
+
     @ViewBuilder
     private var content: some View {
-        if tab == .managed {
+        if !session.isAuthorized {
+            NeedAuthPane(title: "Лента", message: "Войдите, чтобы читать записи каналов и блогов, на которые вы подписаны.")
+        } else if tab == .managed {
             ChannelsBrowseView(initialTab: 1)
-        } else if tab == .my && !session.isAuthorized {
-            NeedAuthPane(title: "Моя лента", message: "Войдите, чтобы читать записи каналов и блогов, на которые вы подписаны.")
         } else {
             FeedArticlesPane(tab: tab, date: date)
                 .id("\(tab.rawValue)-\(date)-\(token.uuidString)")

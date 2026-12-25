@@ -83,10 +83,9 @@ struct AuthView: View {
                 WebSheet(url: URL(string: "https://anixart-app.com/\(key.id)/")!)
             }
         }
-        .preferredColorScheme(nil)
     }
 
-    private var header: some View {
+    private func header: some View {
         VStack(spacing: 8) {
             Image(systemName: "cat.fill")
                 .font(.system(size: 44))
