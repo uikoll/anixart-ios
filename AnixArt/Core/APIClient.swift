@@ -27,12 +27,20 @@ enum APIError: LocalizedError {
 final class APIClient {
     static let shared = APIClient()
 
-    private let baseURLs = [
+    private var baseURLs = [
         "https://api-s.anixsekai.com/",
         "https://api.anixsekai.com/",
         "https://api-s2.anixsekai.com/"
     ]
     private var activeBaseIndex = 0
+
+    func setBaseURLs(_ urls: [String]) {
+        let list = urls.filter { !$0.isEmpty }
+        guard !list.isEmpty else { return }
+        baseURLs = list
+        activeBaseIndex = 0
+    }
+
     private let session: URLSession
     private var base: String { baseURLs[activeBaseIndex] }
 
@@ -112,10 +120,11 @@ final class APIClient {
 
     // MARK: verbs
 
-    func get(_ path: String, query: [String: String?] = [:], token override: String? = nil) async throws -> JSON {
+    func get(_ path: String, query: [String: String?] = [:], token override: String? = nil, headers: [String: String] = [:]) async throws -> JSON {
         var req = URLRequest(url: try makeURL(path: path, query: query, includeToken: true, overrideToken: override))
         req.httpMethod = "GET"
         applyHeaders(&req)
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         return try await execute(req)
     }
 
@@ -190,8 +199,8 @@ final class APIClient {
     }
 
     /// GET + validate.
-    func getOK(_ path: String, query: [String: String?] = [:], token: String? = nil) async throws -> JSON {
-        try check(try await get(path, query: query, token: token))
+    func getOK(_ path: String, query: [String: String?] = [:], token: String? = nil, headers: [String: String] = [:]) async throws -> JSON {
+        try check(try await get(path, query: query, token: token, headers: headers))
     }
 
     /// POST JSON + validate.

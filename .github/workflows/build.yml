@@ -9,10 +9,6 @@ permissions:
   contents: write
 
 jobs:
-  probe:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo "actions alive $(date -u)"
   build:
     runs-on: macos-15
     timeout-minutes: 45

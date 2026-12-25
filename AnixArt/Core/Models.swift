@@ -739,16 +739,17 @@ struct AppNotification: Identifiable, Hashable {
 
     /// Human readable fallback line for the notification row.
     var fallbackText: String {
-        switch type {
+        let t = type.replacingOccurrences(of: "_", with: "").lowercased()
+        switch t {
         case "friend": return "Заявка в друзья"
         case "episode": return "Новая серия"
-        case "release_comment": return "Новый комментарий к релизу"
-        case "collection_comment": return "Новый комментарий к коллекции"
-        case "my_collection_comment": return "Ответ на ваш комментарий к коллекции"
+        case "releasecomment": return "Новый комментарий к релизу"
+        case "collectioncomment": return "Новый комментарий к коллекции"
+        case "mycollectioncomment", "mycollection": return "Ответ на ваш комментарий к коллекции"
         case "article": return "Новая статья"
-        case "article_comment": return "Новый комментарий к статье"
-        case "my_article_comment": return "Ответ на ваш комментарий к статье"
-        case "related_release", "related_release_add": return "Связанный релиз"
+        case "articlecomment": return "Новый комментарий к статье"
+        case "myarticlecomment", "myarticle": return "Ответ на ваш комментарий к статье"
+        case "relatedrelease": return "Связанный релиз"
         default: return "Уведомление"
         }
     }
@@ -776,7 +777,7 @@ struct AppNotification: Identifiable, Hashable {
 // MARK: - Filter
 
 struct FilterParams: Hashable {
-    var sort: Int = 3                 // 3 = popular desc
+    var sort: Int = 0                 // 0 = date added desc (server default), 3 = popular desc
     var categories: Set<Int> = []     // category ids (single-select in UI)
     var statuses: Set<Int> = []       // status ids
     var genres: [String] = []
